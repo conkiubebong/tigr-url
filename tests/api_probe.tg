@@ -1,4 +1,4 @@
-﻿import fs
+import fs
 from url import QueryPair, SET_COMPONENT, SET_FORM, SET_FRAGMENT, SET_PATH, SET_USERINFO, default_port, domain_to_ascii, domain_to_unicode, form_urldecode, form_urlencode, parse, parse_ipv4, parse_ipv6, percent_decode, percent_encode, punycode_decode, punycode_encode, serialize_ipv6
 
 # Run from the repository root: daomai run --strict --path . tests/api_probe.tg

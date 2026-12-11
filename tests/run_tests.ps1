@@ -1,4 +1,4 @@
-﻿# Runs every test of tigr-url from the repository root.
+# Runs every test of tigr-url from the repository root.
 # Usage: powershell -NoProfile -ExecutionPolicy Bypass -File tests/run_tests.ps1 [-Daomai path\to\daomai.exe]
 param([string]$Daomai = $(if ($env:DAOMAI) { $env:DAOMAI } else { 'daomai' }))
 $ErrorActionPreference = 'Stop'

@@ -1,4 +1,4 @@
-﻿// gen_idna asks golang.org/x/net/idna (Lookup profile, non-transitional) for the
+// gen_idna asks golang.org/x/net/idna (Lookup profile, non-transitional) for the
 // ASCII form of each line. Run: go run gen_idna.go inputs.txt out.tsv
 package main
 

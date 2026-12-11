@@ -1,4 +1,4 @@
-﻿// gen_uts46 turns the Unicode Character Database files into url/_uts46_data.tg:
+// gen_uts46 turns the Unicode Character Database files into url/_uts46_data.tg:
 // the UTS #46 mapping table, canonical decompositions, combining classes and
 // the mark ranges that Tigr's NFC and IDNA code reads.
 //

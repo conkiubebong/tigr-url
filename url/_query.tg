@@ -1,4 +1,4 @@
-﻿"""Query strings: UTF-8 component encoding and application/x-www-form-urlencoded."""
+"""Query strings: UTF-8 component encoding and application/x-www-form-urlencoded."""
 
 from ._pct import SET_FORM, hex_value, percent_encode, utf8_decode_lossy, utf8_bytes
 

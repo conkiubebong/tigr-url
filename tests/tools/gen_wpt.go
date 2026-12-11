@@ -1,4 +1,4 @@
-﻿// gen_wpt converts web-platform-tests urltestdata.json into a tab separated
+// gen_wpt converts web-platform-tests urltestdata.json into a tab separated
 // fixture for the Tigr tests, and records what Go net/url makes of the same
 // inputs. Run: go run gen_wpt.go urltestdata.json out_wpt.tsv out_go.tsv
 package main

@@ -1,4 +1,4 @@
-﻿import fs
+import fs
 import sys
 from url import parse
 

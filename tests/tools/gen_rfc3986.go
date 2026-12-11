@@ -1,4 +1,4 @@
-﻿// gen_rfc3986 resolves each "base<TAB>reference" line of the input with Go
+// gen_rfc3986 resolves each "base<TAB>reference" line of the input with Go
 // net/url ResolveReference. Run: go run gen_rfc3986.go cases.tsv out.tsv
 package main
 

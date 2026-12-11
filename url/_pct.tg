@@ -1,4 +1,4 @@
-﻿"""Percent-encoding sets (WHATWG URL Standard) and UTF-8 helpers."""
+"""Percent-encoding sets (WHATWG URL Standard) and UTF-8 helpers."""
 
 SET_C0: int = 0
 SET_FRAGMENT: int = 1

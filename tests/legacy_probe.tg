@@ -1,4 +1,4 @@
-﻿import sys
+import sys
 from url import QueryPair, encode_component, encode_query, parse_url, resolve_url
 
 

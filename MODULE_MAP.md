@@ -1,4 +1,4 @@
-﻿# Module map
+# Module map
 
 ## Capabilities
 

@@ -1,4 +1,4 @@
-﻿# tigr-url
+# tigr-url
 
 URLs for Tigr: the WHATWG URL Standard parser and serializer, RFC 3986 reference resolution, percent-encoding sets, IDNA (UTS 46) with Punycode, and query strings. Pure Tigr, no dependencies.
 

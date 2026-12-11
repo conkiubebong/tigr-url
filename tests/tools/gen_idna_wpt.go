@@ -1,4 +1,4 @@
-﻿// gen_idna_wpt converts the web-platform-tests IDNA files (toascii.json and
+// gen_idna_wpt converts the web-platform-tests IDNA files (toascii.json and
 // IdnaTestV2.json, objects with "input" and "output") into "input<TAB>output"
 // lines; a null output becomes FAIL. Run: go run gen_idna_wpt.go out.tsv in1.json [in2.json...]
 package main

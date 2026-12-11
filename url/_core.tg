@@ -1,4 +1,4 @@
-﻿"""WHATWG URL Standard basic URL parser and serializer."""
+"""WHATWG URL Standard basic URL parser and serializer."""
 
 from ._host import parse_host
 from ._pct import SET_C0, SET_FRAGMENT, SET_PATH, SET_QUERY, SET_SPECIAL_QUERY, SET_USERINFO, encode_cp, percent_encode

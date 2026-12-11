@@ -1,4 +1,4 @@
-﻿// Golden vectors from the Rust `url` crate. Usage: rust_golden in_wpt.tsv out.tsv
+// Golden vectors from the Rust `url` crate. Usage: rust_golden in_wpt.tsv out.tsv
 use std::fs;
 use url::Url;
 

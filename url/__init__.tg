@@ -1,4 +1,4 @@
-﻿"""WHATWG-style URL parsing, RFC 3986 resolution, percent-encoding, IDNA and query strings.
+"""WHATWG-style URL parsing, RFC 3986 resolution, percent-encoding, IDNA and query strings.
 
 The legacy bounded HTTP(S) API of 0.1.x (parse_url, UrlParts, resolve_url,
 encode_component, encode_query, QueryPair) keeps its names and is built on

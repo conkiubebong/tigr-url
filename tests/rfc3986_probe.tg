@@ -1,4 +1,4 @@
-﻿import fs
+import fs
 from url import resolve_rfc3986, resolve_url, parse, split_uri, remove_dot_segments
 
 # RFC 3986 section 5.4 examples, plus a differential run against Go net/url

@@ -1,4 +1,4 @@
-﻿"""Lazy tables for UTS 46 mapping and Unicode normalization (NFC).
+"""Lazy tables for UTS 46 mapping and Unicode normalization (NFC).
 
 The generated data lives in _uts46_data.tg and is parsed on first use of a
 non-ASCII code point, so ASCII-only programs never pay for it.

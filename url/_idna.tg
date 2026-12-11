@@ -1,4 +1,4 @@
-﻿"""Punycode (RFC 3492) and IDNA processing (UTS 46, non-transitional)."""
+"""Punycode (RFC 3492) and IDNA processing (UTS 46, non-transitional)."""
 
 from ._unidata import TABLES, bidi_class, combining_class, is_mark, joining_type, map_entry, nfc
 

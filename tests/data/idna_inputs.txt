@@ -1,4 +1,4 @@
-﻿bücher.example
+bücher.example
 Bücher.Example
 münchen.de
 日本語.jp

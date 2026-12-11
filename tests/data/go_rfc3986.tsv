@@ -1,4 +1,4 @@
-﻿http://a/b/c/d;p?q	g:h	ERR
+http://a/b/c/d;p?q	g:h	ERR
 http://a/b/c/d;p?q	g	http://a/b/c/g
 http://a/b/c/d;p?q	./g	http://a/b/c/g
 http://a/b/c/d;p?q	g/	http://a/b/c/g/

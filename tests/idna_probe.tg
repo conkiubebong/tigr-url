@@ -1,4 +1,4 @@
-﻿import fs
+import fs
 from url._host import forbidden_domain_cp
 from url import domain_to_ascii
 
