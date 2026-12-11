@@ -1,22 +1,25 @@
 {
-    "name":  "tigr-url",
-    "description":  "WHATWG URL parsing, RFC 3986 resolution, percent-encoding, IDNA/Punycode and query strings.",
-    "imports":  [
-                    "url"
-                ],
-    "verified_targets":  [
-                             "windows-x64",
-                             "linux-x64"
-                         ],
-    "latest":  "v0.1.1",
-    "versions":  {
-                     "v0.1.1":  {
-                                    "url":  "https://github.com/conkiubebong/tigr-url/releases/download/v0.1.1/tigr-url-v0.1.1.zip",
-                                    "sha256":  "c0526349d854edd1a3e8740166ec7dd290368c8bc223a284bc0dba5fbd278539",
-                                    "date":  "2026-12-11",
-                                    "dependencies":  {
-
-                                                     }
-                                }
-                 }
+  "name": "tigr-url",
+  "description": "WHATWG URL parsing, RFC 3986 resolution, percent-encoding, IDNA/Punycode and query strings.",
+  "latest": "v0.2.0",
+  "versions": {
+    "v0.1.1": {
+      "url": "https://github.com/conkiubebong/tigr-url/releases/download/v0.1.1/tigr-url-v0.1.1.zip",
+      "sha256": "c0526349d854edd1a3e8740166ec7dd290368c8bc223a284bc0dba5fbd278539",
+      "date": "2026-12-11",
+      "dependencies": {}
+    },
+    "v0.2.0": {
+      "url": "https://github.com/conkiubebong/tigr-url/releases/download/v0.2.0/tigr-url-v0.2.0.zip",
+      "sha256": "5ccfad552a8023a53fc6c41fdf1297b2d843b8af4a3d01067b3c819ba10acf4c",
+      "date": "2026-12-12",
+      "dependencies": {}
+    }
+  },
+  "imports": [
+    "url"
+  ],
+  "verified_targets": [
+    "windows-x64"
+  ]
 }
