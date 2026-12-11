@@ -1,0 +1,106 @@
+﻿import fs
+import sys
+from url import parse
+
+# Differential test of the WHATWG parser against
+#   - the web-platform-tests urltestdata.json (expected fields), and
+#   - the Rust `url` crate 2.5.4 (golden href for the same inputs).
+# Run from the repository root:
+#   daomai run --strict --path . tests/wpt_probe.tg [-v]
+
+
+def unesc(s: str) -> str:
+    out: str = ""
+    i: int = 0
+    n: int = len(s)
+    while i < n:
+        c: str = s[i]
+        if c == "\\" and i + 1 < n:
+            d: str = s[i + 1]
+            if d == "t":
+                out += "\t"
+            elif d == "n":
+                out += "\n"
+            elif d == "r":
+                out += "\r"
+            else:
+                out += d
+            i += 2
+        else:
+            out += c
+            i += 1
+    return out
+
+
+def show(s: str) -> str:
+    return s.replace("\n", "\\n").replace("\t", "\\t").replace("\r", "\\r")
+
+
+def main() -> None:
+    args: list[str] = sys.argv
+    verbose: bool = len(args) > 1 and args[1] == "-v"
+    wpt_text: str = fs.read_text("tests/data/wpt_urltestdata.tsv")
+    rust_text: str = fs.read_text("tests/data/rust_url.tsv")
+    wpt: list[str] = wpt_text.split("\n")
+    rust: list[str] = rust_text.split("\n")
+    total: int = 0
+    wpt_pass: int = 0
+    rust_pass: int = 0
+    rust_total: int = 0
+    shown: int = 0
+    for idx in range(len(wpt)):
+        line: str = wpt[idx]
+        if line == "":
+            continue
+        f: list[str] = line.split("\t")
+        has_base: bool = f[0] == "1"
+        base: str = unesc(f[1])
+        source: str = unesc(f[2])
+        total += 1
+        u = parse(source, base)
+        if has_base and base == "":
+            u = parse(source, "")
+            u.ok = False
+        good: bool = True
+        why: str = ""
+        if f[3] == "fail":
+            good = not u.ok
+            why = "expected failure, got " + u.href()
+        else:
+            if not u.ok:
+                good = False
+                why = "expected " + unesc(f[4]) + ", failed: " + u.error
+            else:
+                got: list[str] = [u.href(), u.protocol(), u.username, u.password, u.host_with_port(), u.host, u.port_str(), u.pathname(), u.search(), u.hash(), u.origin()]
+                names: list[str] = ["href", "protocol", "username", "password", "host", "hostname", "port", "pathname", "search", "hash", "origin"]
+                for k in range(len(got)):
+                    exp: str = unesc(f[4 + k])
+                    if names[k] == "origin" and exp == "":
+                        continue
+                    if got[k] != exp:
+                        good = False
+                        why = names[k] + ": expected " + show(exp) + " got " + show(got[k])
+                        break
+        if good:
+            wpt_pass += 1
+        elif verbose or shown < 15:
+            shown += 1
+            print("WPT FAIL", show(source), "| base", show(base), "|", show(why))
+        # Rust url crate golden
+        rl: list[str] = rust[idx].split("\t")
+        rust_total += 1
+        rust_ok: bool = (rl[3] == "ok") == u.ok
+        if rust_ok and u.ok:
+            rust_ok = unesc(rl[4]) == u.href()
+        if rust_ok:
+            rust_pass += 1
+        elif verbose:
+            print("RUST DIFF", show(source), "| base", show(base), "| rust", rl[3], show(unesc(rl[4])), "| tigr", u.ok, show(u.href()))
+    print("wpt urltestdata:", wpt_pass, "/", total)
+    print("rust url crate agreement (2.5.9):", rust_pass, "/", rust_total)
+    assert wpt_pass == total
+    assert rust_pass >= 900
+
+
+main()
+

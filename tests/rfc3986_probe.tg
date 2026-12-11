@@ -1,0 +1,84 @@
+﻿import fs
+from url import resolve_rfc3986, resolve_url, parse, split_uri, remove_dot_segments
+
+# RFC 3986 section 5.4 examples, plus a differential run against Go net/url
+# (tests/data/go_rfc3986.tsv, produced by tests/tools/gen_rfc3986.go).
+# Run from the repository root: daomai run --strict --path . tests/rfc3986_probe.tg
+
+
+def check(base: str, ref: str, want: str) -> None:
+    got: str = resolve_rfc3986(base, ref)
+    if got != want:
+        print("FAIL", base, "+", ref, "->", got, "want", want)
+    assert got == want
+
+
+def test_rfc_examples() -> None:
+    b: str = "http://a/b/c/d;p?q"
+    normal: list[list[str]] = [
+        ["g:h", "g:h"], ["g", "http://a/b/c/g"], ["./g", "http://a/b/c/g"], ["g/", "http://a/b/c/g/"],
+        ["/g", "http://a/g"], ["//g", "http://g"], ["?y", "http://a/b/c/d;p?y"], ["g?y", "http://a/b/c/g?y"],
+        ["#s", "http://a/b/c/d;p?q#s"], ["g#s", "http://a/b/c/g#s"], ["g?y#s", "http://a/b/c/g?y#s"],
+        [";x", "http://a/b/c/;x"], ["g;x", "http://a/b/c/g;x"], ["g;x?y#s", "http://a/b/c/g;x?y#s"],
+        ["", "http://a/b/c/d;p?q"], [".", "http://a/b/c/"], ["./", "http://a/b/c/"], ["..", "http://a/b/"],
+        ["../", "http://a/b/"], ["../g", "http://a/b/g"], ["../..", "http://a/"], ["../../", "http://a/"],
+        ["../../g", "http://a/g"],
+    ]
+    for pair in normal:
+        check(b, pair[0], pair[1])
+    abnormal: list[list[str]] = [
+        ["../../../g", "http://a/g"], ["../../../../g", "http://a/g"], ["/./g", "http://a/g"], ["/../g", "http://a/g"],
+        ["g.", "http://a/b/c/g."], [".g", "http://a/b/c/.g"], ["g..", "http://a/b/c/g.."], ["..g", "http://a/b/c/..g"],
+        ["./../g", "http://a/b/g"], ["./g/.", "http://a/b/c/g/"], ["g/./h", "http://a/b/c/g/h"], ["g/../h", "http://a/b/c/h"],
+        ["g;x=1/./y", "http://a/b/c/g;x=1/y"], ["g;x=1/../y", "http://a/b/c/y"], ["g?y/./x", "http://a/b/c/g?y/./x"],
+        ["g?y/../x", "http://a/b/c/g?y/../x"], ["g#s/./x", "http://a/b/c/g#s/./x"], ["g#s/../x", "http://a/b/c/g#s/../x"],
+        ["http:g", "http:g"],
+    ]
+    for pair in abnormal:
+        check(b, pair[0], pair[1])
+    assert remove_dot_segments("/a/b/c/./../../g") == "/a/g"
+    assert remove_dot_segments("mid/content=5/../6") == "mid/6"
+    parts = split_uri("foo://u@h:8/p/q?x=1#f")
+    assert parts.scheme == "foo" and parts.authority == "u@h:8" and parts.path == "/p/q" and parts.query == "x=1" and parts.fragment == "f"
+    assert parts.to_string() == "foo://u@h:8/p/q?x=1#f"
+    assert resolve_rfc3986("relative", "x") == ""
+    print("PASS RFC 3986 section 5.4 examples")
+
+
+def test_go_differential() -> None:
+    lines: list[str] = fs.read_text("tests/data/go_rfc3986.tsv").split("\n")
+    same: int = 0
+    skipped: int = 0
+    quirks: int = 0
+    for line in lines:
+        line = line.replace("\r", "")
+        if line == "":
+            continue
+        f: list[str] = line.split("\t")
+        if f[2] == "ERR":
+            skipped += 1
+            continue
+        got: str = resolve_rfc3986(f[0], f[1])
+        if got == f[2]:
+            same += 1
+        elif got == f[2] + "#":
+            quirks += 1
+        else:
+            print("GO DIFF", f[0], "+", f[1], "tigr", got, "go", f[2])
+            assert False
+    print("PASS Go net/url ResolveReference agreement:", same, "cases,", skipped, "rejected by Go,", quirks, "where Go drops an empty fragment")
+    assert same > 50
+
+
+def test_whatwg_vs_rfc() -> None:
+    # The WHATWG algorithm differs from RFC 3986 only where documented.
+    assert resolve_url("http://a/b/c/d;p?q", "../g") == "http://a/b/g"
+    assert resolve_url("http://a/b/c/d;p?q", "http:g") == "http://a/b/c/g"
+    assert resolve_rfc3986("http://a/b/c/d;p?q", "http:g") == "http:g"
+    assert parse("//g", "http://a/b").href() == "http://g/"
+    print("PASS WHATWG versus RFC 3986 differences")
+
+
+test_rfc_examples()
+test_go_differential()
+test_whatwg_vs_rfc()

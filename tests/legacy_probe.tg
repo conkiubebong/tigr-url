@@ -1,4 +1,4 @@
-import sys
+﻿import sys
 from url import QueryPair, encode_component, encode_query, parse_url, resolve_url
 
 
@@ -8,17 +8,23 @@ def test_http_components() -> None:
     marked = parse_url("https://example.com?#")
     assert marked.has_query and marked.query == "" and marked.has_fragment and marked.fragment == ""
     address = parse_url("https://[::ffff:192.0.2.1]:8443/a")
-    assert address.host == "[::ffff:192.0.2.1]" and address.port == 8443
+    assert address.host == "[::ffff:c000:201]" and address.port == 8443
     assert parse_url("http://[2001:db8::1]/").host == "[2001:db8::1]"
     assert parse_url("http://[1:2:3:4:5:6:7:8]/").scheme == "http"
     rejected: list[str] = [
         "http://[xyz]/", "http://[1:2:3:4:5:6:7:8::]/", "http://[1::2::3]/",
         "http://[::ffff:192.0.2.999]/", "http://[::ffff:192.0.2.01]/",
-        "http://[::1]junk/", "http://[::1", "http://::1/", "http://h:/", "http://h:65536/",
-        "http://:80/", "http://a b/", "http://a%40b/", "http://a\\b/", "http://a/%zz", "http://a/%"
+        "http://[::1]junk/", "http://[::1", "http://::1/", "http://h:65536/",
+        "http://:80/", "http://a b/", "http://a%40b/"
     ]
     for value in rejected:
         assert parse_url(value).scheme == ""
+    # 0.2.0: WHATWG leniency (empty port, backslash, stray percent) now parses.
+    empty_port = parse_url("http://h:/")
+    backslash = parse_url("http://a\\b/")
+    stray = parse_url("http://a/%zz")
+    stray2 = parse_url("http://a/%")
+    assert empty_port.port == 0 and backslash.host == "a" and stray.path == "/%zz" and stray2.path == "/%"
     assert parse_url("http://a/" + chr(233), 11).scheme == "http"
     assert parse_url("http://a/" + chr(233), 10).scheme == ""
     print("PASS HTTP components, delimiters, bracketed IPv6 and URI byte limits")
@@ -86,12 +92,12 @@ def test_resolution() -> None:
         assert resolved == pair[1]
         print("resolve", pair[0], resolved)
     assert resolve_url(base, "https://[::1]:8443/x/../y") == "https://[::1]:8443/y"
-    assert resolve_url(base, "http:g") == ""
+    assert resolve_url(base, "http:g") == "http://a/b/c/g"
     assert resolve_url(base, "g:h") == ""
     assert resolve_url(base, "?") == "http://a/b/c/d;p?"
     assert resolve_url(base, "#") == "http://a/b/c/d;p?q#"
     assert resolve_url("http://a/b?q#old", "#new?text") == "http://a/b?q#new?text"
-    assert resolve_url(base, "../%2e/%2E%2e/z") == "http://a/b/%2e/%2E%2e/z"
+    assert resolve_url(base, "../%2e/%2E%2e/z") == "http://a/z"
     assert resolve_url(base, "/x//y/../z") == "http://a/x//z"
     assert resolve_url("http://a", "/12345678", 12) == ""
     assert resolve_url("http://a", "//h/..", 10) == "http://h/"
@@ -104,7 +110,7 @@ def main() -> int:
         return 1
     if parse_url("file:///tmp/a").scheme != "":
         return 2
-    if parse_url("https://user@example.com/").scheme != "":
+    if parse_url("https://user:pw@example.com/").username != "user":
         return 3
     if encode_component("a b&c") != "a%20b%26c":
         return 4

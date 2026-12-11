@@ -1,0 +1,64 @@
+﻿import fs
+from url._host import forbidden_domain_cp
+from url import domain_to_ascii
+
+# WPT toascii.json and IdnaTestV2.json against domain_to_ascii (be_strict false).
+# Run from the repository root: daomai run --strict --path . tests/idna_probe.tg [-v]
+
+
+def unesc(s: str) -> str:
+    out: str = ""
+    i: int = 0
+    while i < len(s):
+        c: str = s[i]
+        if c == "\\" and i + 1 < len(s):
+            d: str = s[i + 1]
+            if d == "t":
+                out += "\t"
+            elif d == "n":
+                out += "\n"
+            elif d == "r":
+                out += "\r"
+            else:
+                out += d
+            i += 2
+        else:
+            out += c
+            i += 1
+    return out
+
+
+def main() -> None:
+    text: str = fs.read_text("tests/data/wpt_idna.tsv")
+    lines: list[str] = text.split("\n")
+    total: int = 0
+    good: int = 0
+    shown: int = 0
+    for line in lines:
+        line = line.replace("\r", "")
+        if line == "":
+            continue
+        f: list[str] = line.split("\t")
+        source: str = unesc(f[0])
+        want: str = unesc(f[1])
+        got: str = domain_to_ascii(source, False)
+        # The URL Standard rejects forbidden domain code points right after ToASCII.
+        for ch in got:
+            if forbidden_domain_cp(ord(ch)):
+                got = ""
+                break
+        expect: str = ""
+        if want.startswith("OK:"):
+            expect = want[3:]
+        total += 1
+        if got == expect:
+            good += 1
+        elif shown < 25:
+            shown += 1
+            print("IDNA FAIL", source, "got", got, "want", want)
+    print("wpt idna:", good, "/", total)
+    # Known difference: "xn--a.ß" (a Punycode label that decodes to U+0080); see README.
+    assert good >= total - 1
+
+
+main()

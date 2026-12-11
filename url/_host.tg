@@ -1,0 +1,257 @@
+"""Host parsing and serialization: domains, IPv4, IPv6 and opaque hosts."""
+
+from ._idna import domain_to_ascii
+from ._pct import SET_C0, hex_value, percent_decode, percent_encode
+
+_HEXDIGITS: str = "0123456789abcdef"
+
+
+def forbidden_host_cp(cp: int) -> bool:
+    """Forbidden host code points of the URL Standard."""
+    return cp == 0 or cp == 9 or cp == 10 or cp == 13 or cp == 32 or cp == 35 or cp == 47 or cp == 58 or cp == 60 or cp == 62 or cp == 63 or cp == 64 or cp == 91 or cp == 92 or cp == 93 or cp == 94 or cp == 124
+
+
+def forbidden_domain_cp(cp: int) -> bool:
+    """Forbidden domain code points: forbidden host, C0 controls, % and DEL."""
+    return forbidden_host_cp(cp) or cp <= 31 or cp == 37 or cp == 127
+
+
+def _parse_ipv4_number(text: str) -> int:
+    """Parse one IPv4 part (decimal, 0x hex, 0 octal). Return -1 on failure."""
+    if text == "":
+        return -1
+    body: str = text
+    radix: int = 10
+    if len(body) >= 2 and body[0] == "0" and (body[1] == "x" or body[1] == "X"):
+        body = body[2:]
+        radix = 16
+    elif len(body) >= 2 and body[0] == "0":
+        body = body[1:]
+        radix = 8
+    if body == "":
+        return 0
+    value: int = 0
+    for ch in body:
+        d: int = hex_value(ord(ch))
+        if d < 0 or d >= radix:
+            return -1
+        value = value * radix + d
+        if value > 1099511627775:
+            value = 1099511627775
+    return value
+
+
+def ends_in_number(text: str) -> bool:
+    """Report whether the last label of a domain looks like an IPv4 number."""
+    parts: list[str] = text.split(".")
+    if parts[len(parts) - 1] == "":
+        if len(parts) == 1:
+            return False
+        parts.pop()
+    last: str = parts[len(parts) - 1]
+    if last != "":
+        all_digits: bool = True
+        for ch in last:
+            if ord(ch) < 48 or ord(ch) > 57:
+                all_digits = False
+        if all_digits:
+            return True
+    return _parse_ipv4_number(last) >= 0
+
+
+def parse_ipv4(text: str) -> list[int]:
+    """Parse an IPv4 host into four octets. Return [] on failure."""
+    parts: list[str] = text.split(".")
+    if parts[len(parts) - 1] == "" and len(parts) > 1:
+        parts.pop()
+    if len(parts) > 4:
+        return []
+    numbers: list[int] = []
+    for part in parts:
+        v: int = _parse_ipv4_number(part)
+        if v < 0:
+            return []
+        numbers.append(v)
+    for i in range(len(numbers) - 1):
+        if numbers[i] > 255:
+            return []
+    last: int = numbers[len(numbers) - 1]
+    limit: int = 1 << (8 * (5 - len(numbers)))
+    if last >= limit:
+        return []
+    ipv4: int = last
+    for i in range(len(numbers) - 1):
+        ipv4 += numbers[i] << (8 * (3 - i))
+    return [(ipv4 >> 24) & 255, (ipv4 >> 16) & 255, (ipv4 >> 8) & 255, ipv4 & 255]
+
+
+def parse_ipv6(text: str) -> list[int]:
+    """Parse an IPv6 address (without brackets) into eight 16-bit pieces. Return [] on failure."""
+    cps: list[int] = []
+    for ch in text:
+        cps.append(ord(ch))
+    n: int = len(cps)
+    address: list[int] = [0, 0, 0, 0, 0, 0, 0, 0]
+    piece_index: int = 0
+    compress: int = -1
+    p: int = 0
+    if n > 0 and cps[0] == 58:
+        if n < 2 or cps[1] != 58:
+            return []
+        p += 2
+        piece_index += 1
+        compress = piece_index
+    while p < n:
+        if piece_index == 8:
+            return []
+        if cps[p] == 58:
+            if compress != -1:
+                return []
+            p += 1
+            piece_index += 1
+            compress = piece_index
+            continue
+        value: int = 0
+        length: int = 0
+        while length < 4 and p < n and hex_value(cps[p]) >= 0:
+            value = value * 16 + hex_value(cps[p])
+            p += 1
+            length += 1
+        if p < n and cps[p] == 46:
+            if length == 0:
+                return []
+            p -= length
+            if piece_index > 6:
+                return []
+            seen: int = 0
+            while p < n:
+                piece: int = -1
+                if seen > 0:
+                    if cps[p] == 46 and seen < 4:
+                        p += 1
+                    else:
+                        return []
+                if p >= n or cps[p] < 48 or cps[p] > 57:
+                    return []
+                while p < n and cps[p] >= 48 and cps[p] <= 57:
+                    number: int = cps[p] - 48
+                    if piece == -1:
+                        piece = number
+                    elif piece == 0:
+                        return []
+                    else:
+                        piece = piece * 10 + number
+                    if piece > 255:
+                        return []
+                    p += 1
+                address[piece_index] = address[piece_index] * 256 + piece
+                seen += 1
+                if seen == 2 or seen == 4:
+                    piece_index += 1
+            if seen != 4:
+                return []
+            break
+        elif p < n and cps[p] == 58:
+            p += 1
+            if p >= n:
+                return []
+        elif p < n:
+            return []
+        address[piece_index] = value
+        piece_index += 1
+    if compress != -1:
+        swaps: int = piece_index - compress
+        piece_index = 7
+        while piece_index != 0 and swaps > 0:
+            tmp: int = address[piece_index]
+            address[piece_index] = address[compress + swaps - 1]
+            address[compress + swaps - 1] = tmp
+            piece_index -= 1
+            swaps -= 1
+    elif piece_index != 8:
+        return []
+    return address
+
+
+def serialize_ipv4(octets: list[int]) -> str:
+    """Serialize four octets in dotted decimal form."""
+    return str(octets[0]) + "." + str(octets[1]) + "." + str(octets[2]) + "." + str(octets[3])
+
+
+def _hex16(value: int) -> str:
+    if value == 0:
+        return "0"
+    out: str = ""
+    v: int = value
+    while v > 0:
+        out = _HEXDIGITS[v & 15] + out
+        v = v >> 4
+    return out
+
+
+def serialize_ipv6(address: list[int]) -> str:
+    """Serialize eight pieces, compressing the first longest run of zeros."""
+    best_start: int = -1
+    best_len: int = 0
+    i: int = 0
+    while i < 8:
+        if address[i] == 0:
+            j: int = i
+            while j < 8 and address[j] == 0:
+                j += 1
+            if j - i > best_len:
+                best_start = i
+                best_len = j - i
+            i = j
+        else:
+            i += 1
+    compress: int = -1
+    if best_len > 1:
+        compress = best_start
+    out: str = ""
+    ignore0: bool = False
+    for k in range(8):
+        if ignore0 and address[k] == 0:
+            continue
+        if ignore0:
+            ignore0 = False
+        if compress == k:
+            if k == 0:
+                out += "::"
+            else:
+                out += ":"
+            ignore0 = True
+            continue
+        out += _hex16(address[k])
+        if k != 7:
+            out += ":"
+    return out
+
+
+def parse_host(text: str, is_opaque: bool) -> tuple[bool, str]:
+    """Parse a host. Return (ok, serialized host); IPv6 hosts keep their brackets."""
+    if text.startswith("["):
+        if not text.endswith("]"):
+            return (False, "")
+        pieces: list[int] = parse_ipv6(text[1:len(text) - 1])
+        if len(pieces) == 0:
+            return (False, "")
+        return (True, "[" + serialize_ipv6(pieces) + "]")
+    if is_opaque:
+        for ch in text:
+            if forbidden_host_cp(ord(ch)):
+                return (False, "")
+        return (True, percent_encode(text, SET_C0))
+    domain: str = percent_decode(text)
+    ascii_domain: str = domain_to_ascii(domain, False)
+    if ascii_domain == "":
+        return (False, "")
+    for ch in ascii_domain:
+        if forbidden_domain_cp(ord(ch)):
+            return (False, "")
+    if ends_in_number(ascii_domain):
+        octets: list[int] = parse_ipv4(ascii_domain)
+        if len(octets) == 0:
+            return (False, "")
+        return (True, serialize_ipv4(octets))
+    return (True, ascii_domain)

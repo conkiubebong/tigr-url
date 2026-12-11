@@ -1,0 +1,621 @@
+﻿"""WHATWG URL Standard basic URL parser and serializer."""
+
+from ._host import parse_host
+from ._pct import SET_C0, SET_FRAGMENT, SET_PATH, SET_QUERY, SET_SPECIAL_QUERY, SET_USERINFO, encode_cp, percent_encode
+
+_S_SCHEME_START: int = 1
+_S_SCHEME: int = 2
+_S_NO_SCHEME: int = 3
+_S_SPECIAL_RELATIVE_OR_AUTHORITY: int = 4
+_S_PATH_OR_AUTHORITY: int = 5
+_S_RELATIVE: int = 6
+_S_RELATIVE_SLASH: int = 7
+_S_SPECIAL_AUTHORITY_SLASHES: int = 8
+_S_SPECIAL_AUTHORITY_IGNORE_SLASHES: int = 9
+_S_AUTHORITY: int = 10
+_S_HOST: int = 11
+_S_PORT: int = 12
+_S_FILE: int = 13
+_S_FILE_SLASH: int = 14
+_S_FILE_HOST: int = 15
+_S_PATH_START: int = 16
+_S_PATH: int = 17
+_S_OPAQUE_PATH: int = 18
+_S_QUERY: int = 19
+_S_FRAGMENT: int = 20
+
+
+class Url:
+    """A parsed URL record. ok is False when parsing failed (error says why).
+
+    port is -1 when absent or equal to the scheme default. host is the
+    serialized host (IPv6 in brackets); has_host separates "no host" from an
+    empty host. A URL with an opaque path keeps it in opaque_path.
+    """
+    ok: bool
+    error: str
+    scheme: str
+    username: str
+    password: str
+    host: str
+    has_host: bool
+    port: int
+    path: list[str]
+    opaque: bool
+    opaque_path: str
+    query: str
+    has_query: bool
+    fragment: str
+    has_fragment: bool
+
+    def __init__(self) -> None:
+        """Create an empty, invalid record."""
+        self.ok = False
+        self.error = ""
+        self.scheme = ""
+        self.username = ""
+        self.password = ""
+        self.host = ""
+        self.has_host = False
+        self.port = -1
+        self.path = []
+        self.opaque = False
+        self.opaque_path = ""
+        self.query = ""
+        self.has_query = False
+        self.fragment = ""
+        self.has_fragment = False
+
+    def is_special(self) -> bool:
+        """True for http, https, ws, wss, ftp and file."""
+        return is_special_scheme(self.scheme)
+
+    def pathname(self) -> str:
+        """Serialized path."""
+        if self.opaque:
+            return self.opaque_path
+        out: str = ""
+        for seg in self.path:
+            out += "/" + seg
+        return out
+
+    def search(self) -> str:
+        """Query with its leading ?, or "" when empty or absent."""
+        if not self.has_query or self.query == "":
+            return ""
+        return "?" + self.query
+
+    def hash(self) -> str:
+        """Fragment with its leading #, or "" when empty or absent."""
+        if not self.has_fragment or self.fragment == "":
+            return ""
+        return "#" + self.fragment
+
+    def protocol(self) -> str:
+        """Scheme followed by a colon."""
+        return self.scheme + ":"
+
+    def host_with_port(self) -> str:
+        """Host plus :port when a non-default port is present."""
+        if not self.has_host:
+            return ""
+        if self.port >= 0:
+            return self.host + ":" + str(self.port)
+        return self.host
+
+    def port_str(self) -> str:
+        """Port as text, "" when absent."""
+        if self.port < 0:
+            return ""
+        return str(self.port)
+
+    def has_credentials(self) -> bool:
+        """True when a username or password is set."""
+        return self.username != "" or self.password != ""
+
+    def href(self) -> str:
+        """Serialize the URL."""
+        out: str = self.scheme + ":"
+        if self.has_host:
+            out += "//"
+            if self.has_credentials():
+                out += self.username
+                if self.password != "":
+                    out += ":" + self.password
+                out += "@"
+            out += self.host
+            if self.port >= 0:
+                out += ":" + str(self.port)
+        elif not self.opaque and len(self.path) > 1 and self.path[0] == "":
+            out += "/."
+        out += self.pathname()
+        if self.has_query:
+            out += "?" + self.query
+        if self.has_fragment:
+            out += "#" + self.fragment
+        return out
+
+    def origin(self) -> str:
+        """Serialized origin; "null" for opaque origins (file, data, ...)."""
+        if self.scheme == "http" or self.scheme == "https" or self.scheme == "ws" or self.scheme == "wss" or self.scheme == "ftp":
+            return self.scheme + "://" + self.host_with_port()
+        if self.scheme == "blob":
+            inner: Url = parse(self.pathname(), "")
+            if inner.ok and (inner.scheme == "http" or inner.scheme == "https"):
+                return inner.origin()
+        return "null"
+
+
+def is_special_scheme(scheme: str) -> bool:
+    """True for the schemes the URL Standard treats as special."""
+    return scheme == "http" or scheme == "https" or scheme == "ws" or scheme == "wss" or scheme == "ftp" or scheme == "file"
+
+
+def default_port(scheme: str) -> int:
+    """Default port of a special scheme, or -1."""
+    if scheme == "http" or scheme == "ws":
+        return 80
+    if scheme == "https" or scheme == "wss":
+        return 443
+    if scheme == "ftp":
+        return 21
+    return -1
+
+
+def _is_alpha(c: int) -> bool:
+    return (c >= 65 and c <= 90) or (c >= 97 and c <= 122)
+
+
+def _is_digit(c: int) -> bool:
+    return c >= 48 and c <= 57
+
+
+def _is_drive(s: str) -> bool:
+    return len(s) == 2 and _is_alpha(ord(s[0])) and (s[1] == ":" or s[1] == "|")
+
+
+def _is_norm_drive(s: str) -> bool:
+    return len(s) == 2 and _is_alpha(ord(s[0])) and s[1] == ":"
+
+
+def _starts_with_drive(cps: list[int], p: int) -> bool:
+    n: int = len(cps)
+    if p + 1 >= n:
+        return False
+    if not _is_alpha(cps[p]) or (cps[p + 1] != 58 and cps[p + 1] != 124):
+        return False
+    if p + 2 == n:
+        return True
+    c: int = cps[p + 2]
+    return c == 47 or c == 92 or c == 63 or c == 35
+
+
+def _shorten(url: Url) -> None:
+    if url.scheme == "file" and len(url.path) == 1 and _is_norm_drive(url.path[0]):
+        return
+    if len(url.path) > 0:
+        url.path.pop()
+
+
+def _strip_zeros(s: str) -> str:
+    i: int = 0
+    while i < len(s) and s[i] == "0":
+        i += 1
+    return s[i:]
+
+
+def _is_double_dot(s: str) -> bool:
+    t: str = s.lower()
+    return t == ".." or t == ".%2e" or t == "%2e." or t == "%2e%2e"
+
+
+def _is_single_dot(s: str) -> bool:
+    t: str = s.lower()
+    return t == "." or t == "%2e"
+
+
+def _mark(url: Url, why: str) -> None:
+    url.ok = False
+    url.error = why
+
+
+def _copy_base_authority(url: Url, base: Url) -> None:
+    url.username = base.username
+    url.password = base.password
+    url.host = base.host
+    url.has_host = base.has_host
+    url.port = base.port
+
+
+def _copy_base_path(url: Url, base: Url) -> None:
+    url.path = []
+    for seg in base.path:
+        url.path.append(seg)
+
+
+def parse(source: str, base: str = "") -> Url:
+    """Parse a URL string with an optional base URL string (WHATWG URL Standard).
+
+    The result has ok == False if the input, or a non-empty base, is invalid.
+    """
+    if base != "":
+        b: Url = parse(base, "")
+        if not b.ok:
+            bad: Url = Url()
+            _mark(bad, "invalid base URL")
+            return bad
+        return parse_against(source, b)
+    return _parse_core(source, Url(), False)
+
+
+def parse_against(source: str, base: Url) -> Url:
+    """Parse a URL string against an already parsed base record."""
+    return _parse_core(source, base, True)
+
+
+def _parse_core(source: str, base: Url, has_base: bool) -> Url:
+    url: Url = Url()
+    cps: list[int] = []
+    for ch in source:
+        cps.append(ord(ch))
+    start: int = 0
+    end: int = len(cps)
+    while start < end and cps[start] <= 32:
+        start += 1
+    while end > start and cps[end - 1] <= 32:
+        end -= 1
+    cleaned: list[int] = []
+    for i in range(start, end):
+        c0: int = cps[i]
+        if c0 != 9 and c0 != 10 and c0 != 13:
+            cleaned.append(c0)
+    cps = cleaned
+    n: int = len(cps)
+
+    state: int = _S_SCHEME_START
+    buf: str = ""
+    at_seen: bool = False
+    inside_brackets: bool = False
+    password_seen: bool = False
+    p: int = 0
+    special: bool = False
+    while True:
+        c: int = -1
+        if p >= 0 and p < n:
+            c = cps[p]
+
+        if state == _S_SCHEME_START:
+            if _is_alpha(c):
+                buf += chr(c).lower()
+                state = _S_SCHEME
+            else:
+                state = _S_NO_SCHEME
+                p -= 1
+        elif state == _S_SCHEME:
+            if _is_alpha(c) or _is_digit(c) or c == 43 or c == 45 or c == 46:
+                buf += chr(c).lower()
+            elif c == 58:
+                url.scheme = buf
+                buf = ""
+                special = is_special_scheme(url.scheme)
+                if url.scheme == "file":
+                    state = _S_FILE
+                elif special and has_base and base.scheme == url.scheme:
+                    state = _S_SPECIAL_RELATIVE_OR_AUTHORITY
+                elif special:
+                    state = _S_SPECIAL_AUTHORITY_SLASHES
+                elif p + 1 < n and cps[p + 1] == 47:
+                    state = _S_PATH_OR_AUTHORITY
+                    p += 1
+                else:
+                    url.opaque = True
+                    url.opaque_path = ""
+                    state = _S_OPAQUE_PATH
+            else:
+                buf = ""
+                state = _S_NO_SCHEME
+                p = -1
+        elif state == _S_NO_SCHEME:
+            if not has_base or (base.opaque and c != 35):
+                _mark(url, "relative URL without a base")
+                return url
+            elif base.opaque and c == 35:
+                url.scheme = base.scheme
+                url.opaque = True
+                url.opaque_path = base.opaque_path
+                url.query = base.query
+                url.has_query = base.has_query
+                url.fragment = ""
+                url.has_fragment = True
+                state = _S_FRAGMENT
+            elif base.scheme != "file":
+                state = _S_RELATIVE
+                p -= 1
+            else:
+                state = _S_FILE
+                p -= 1
+        elif state == _S_SPECIAL_RELATIVE_OR_AUTHORITY:
+            if c == 47 and p + 1 < n and cps[p + 1] == 47:
+                state = _S_SPECIAL_AUTHORITY_IGNORE_SLASHES
+                p += 1
+            else:
+                state = _S_RELATIVE
+                p -= 1
+        elif state == _S_PATH_OR_AUTHORITY:
+            if c == 47:
+                state = _S_AUTHORITY
+            else:
+                state = _S_PATH
+                p -= 1
+        elif state == _S_RELATIVE:
+            url.scheme = base.scheme
+            special = is_special_scheme(url.scheme)
+            if c == 47:
+                state = _S_RELATIVE_SLASH
+            elif special and c == 92:
+                state = _S_RELATIVE_SLASH
+            else:
+                _copy_base_authority(url, base)
+                _copy_base_path(url, base)
+                url.query = base.query
+                url.has_query = base.has_query
+                if c == 63:
+                    url.query = ""
+                    url.has_query = True
+                    state = _S_QUERY
+                elif c == 35:
+                    url.fragment = ""
+                    url.has_fragment = True
+                    state = _S_FRAGMENT
+                elif c != -1:
+                    url.query = ""
+                    url.has_query = False
+                    _shorten(url)
+                    state = _S_PATH
+                    p -= 1
+        elif state == _S_RELATIVE_SLASH:
+            if special and (c == 47 or c == 92):
+                state = _S_SPECIAL_AUTHORITY_IGNORE_SLASHES
+            elif c == 47:
+                state = _S_AUTHORITY
+            else:
+                _copy_base_authority(url, base)
+                state = _S_PATH
+                p -= 1
+        elif state == _S_SPECIAL_AUTHORITY_SLASHES:
+            if c == 47 and p + 1 < n and cps[p + 1] == 47:
+                state = _S_SPECIAL_AUTHORITY_IGNORE_SLASHES
+                p += 1
+            else:
+                state = _S_SPECIAL_AUTHORITY_IGNORE_SLASHES
+                p -= 1
+        elif state == _S_SPECIAL_AUTHORITY_IGNORE_SLASHES:
+            if c != 47 and c != 92:
+                state = _S_AUTHORITY
+                p -= 1
+        elif state == _S_AUTHORITY:
+            if c == 64:
+                if at_seen:
+                    buf = "%40" + buf
+                at_seen = True
+                for ch2 in buf:
+                    cp2: int = ord(ch2)
+                    if cp2 == 58 and not password_seen:
+                        password_seen = True
+                        continue
+                    enc: str = encode_cp(cp2, SET_USERINFO)
+                    if password_seen:
+                        url.password += enc
+                    else:
+                        url.username += enc
+                buf = ""
+            elif c == -1 or c == 47 or c == 63 or c == 35 or (special and c == 92):
+                if at_seen and buf == "":
+                    _mark(url, "empty host")
+                    return url
+                p -= len(buf) + 1
+                buf = ""
+                state = _S_HOST
+            else:
+                buf += chr(c)
+        elif state == _S_HOST:
+            if c == 58 and not inside_brackets:
+                if buf == "":
+                    _mark(url, "empty host")
+                    return url
+                hr: tuple[bool, str] = parse_host(buf, not special)
+                if not hr[0]:
+                    _mark(url, "invalid host")
+                    return url
+                url.host = hr[1]
+                url.has_host = True
+                buf = ""
+                state = _S_PORT
+            elif c == -1 or c == 47 or c == 63 or c == 35 or (special and c == 92):
+                p -= 1
+                if special and buf == "":
+                    _mark(url, "empty host")
+                    return url
+                hr2: tuple[bool, str] = parse_host(buf, not special)
+                if not hr2[0]:
+                    _mark(url, "invalid host")
+                    return url
+                url.host = hr2[1]
+                url.has_host = True
+                buf = ""
+                state = _S_PATH_START
+            else:
+                if c == 91:
+                    inside_brackets = True
+                if c == 93:
+                    inside_brackets = False
+                buf += chr(c)
+        elif state == _S_PORT:
+            if _is_digit(c):
+                buf += chr(c)
+            elif c == -1 or c == 47 or c == 63 or c == 35 or (special and c == 92):
+                if buf != "":
+                    stripped: str = _strip_zeros(buf)
+                    if len(stripped) > 5:
+                        _mark(url, "port out of range")
+                        return url
+                    port: int = 0
+                    if stripped != "":
+                        port = int(stripped)
+                    if port > 65535:
+                        _mark(url, "port out of range")
+                        return url
+                    if port == default_port(url.scheme):
+                        url.port = -1
+                    else:
+                        url.port = port
+                    buf = ""
+                state = _S_PATH_START
+                p -= 1
+            else:
+                _mark(url, "invalid port")
+                return url
+        elif state == _S_FILE:
+            url.scheme = "file"
+            special = True
+            url.host = ""
+            url.has_host = True
+            if c == 47 or c == 92:
+                state = _S_FILE_SLASH
+            elif has_base and base.scheme == "file":
+                url.host = base.host
+                url.has_host = base.has_host
+                _copy_base_path(url, base)
+                url.query = base.query
+                url.has_query = base.has_query
+                if c == 63:
+                    url.query = ""
+                    url.has_query = True
+                    state = _S_QUERY
+                elif c == 35:
+                    url.fragment = ""
+                    url.has_fragment = True
+                    state = _S_FRAGMENT
+                elif c != -1:
+                    url.query = ""
+                    url.has_query = False
+                    if not _starts_with_drive(cps, p):
+                        _shorten(url)
+                    else:
+                        url.path = []
+                    state = _S_PATH
+                    p -= 1
+            else:
+                state = _S_PATH
+                p -= 1
+        elif state == _S_FILE_SLASH:
+            if c == 47 or c == 92:
+                state = _S_FILE_HOST
+            else:
+                if has_base and base.scheme == "file":
+                    url.host = base.host
+                    url.has_host = base.has_host
+                    if not _starts_with_drive(cps, p) and len(base.path) > 0 and _is_norm_drive(base.path[0]):
+                        url.path.append(base.path[0])
+                state = _S_PATH
+                p -= 1
+        elif state == _S_FILE_HOST:
+            if c == -1 or c == 47 or c == 92 or c == 63 or c == 35:
+                p -= 1
+                if _is_drive(buf):
+                    state = _S_PATH
+                elif buf == "":
+                    url.host = ""
+                    url.has_host = True
+                    state = _S_PATH_START
+                else:
+                    hr3: tuple[bool, str] = parse_host(buf, False)
+                    if not hr3[0]:
+                        _mark(url, "invalid host")
+                        return url
+                    if hr3[1] == "localhost":
+                        url.host = ""
+                    else:
+                        url.host = hr3[1]
+                    url.has_host = True
+                    buf = ""
+                    state = _S_PATH_START
+            else:
+                buf += chr(c)
+        elif state == _S_PATH_START:
+            if special:
+                state = _S_PATH
+                if c != 47 and c != 92:
+                    p -= 1
+            elif c == 63:
+                url.query = ""
+                url.has_query = True
+                state = _S_QUERY
+            elif c == 35:
+                url.fragment = ""
+                url.has_fragment = True
+                state = _S_FRAGMENT
+            elif c != -1:
+                state = _S_PATH
+                if c != 47:
+                    p -= 1
+        elif state == _S_PATH:
+            if c == -1 or c == 47 or (special and c == 92) or c == 63 or c == 35:
+                slash: bool = c == 47 or (special and c == 92)
+                if _is_double_dot(buf):
+                    _shorten(url)
+                    if not slash:
+                        url.path.append("")
+                elif _is_single_dot(buf) and not slash:
+                    url.path.append("")
+                elif not _is_single_dot(buf):
+                    seg: str = buf
+                    if url.scheme == "file" and len(url.path) == 0 and _is_drive(seg):
+                        seg = seg[0] + ":"
+                    url.path.append(seg)
+                buf = ""
+                if c == 63:
+                    url.query = ""
+                    url.has_query = True
+                    state = _S_QUERY
+                if c == 35:
+                    url.fragment = ""
+                    url.has_fragment = True
+                    state = _S_FRAGMENT
+            else:
+                buf += encode_cp(c, SET_PATH)
+        elif state == _S_OPAQUE_PATH:
+            if (c == 63 or c == 35) and url.opaque_path.endswith(" "):
+                url.opaque_path = url.opaque_path[:len(url.opaque_path) - 1] + "%20"
+            if c == 63:
+                url.query = ""
+                url.has_query = True
+                state = _S_QUERY
+            elif c == 35:
+                url.fragment = ""
+                url.has_fragment = True
+                state = _S_FRAGMENT
+            elif c != -1:
+                url.opaque_path += encode_cp(c, SET_C0)
+        elif state == _S_QUERY:
+            if c == 35 or c == -1:
+                which: int = SET_QUERY
+                if special:
+                    which = SET_SPECIAL_QUERY
+                url.query += percent_encode(buf, which)
+                buf = ""
+                if c == 35:
+                    url.fragment = ""
+                    url.has_fragment = True
+                    state = _S_FRAGMENT
+            else:
+                buf += chr(c)
+        else:
+            if c != -1:
+                url.fragment += encode_cp(c, SET_FRAGMENT)
+
+        if p >= n:
+            break
+        p += 1
+    url.ok = True
+    return url

@@ -1,0 +1,136 @@
+﻿"""Query strings: UTF-8 component encoding and application/x-www-form-urlencoded."""
+
+from ._pct import SET_FORM, hex_value, percent_encode, utf8_decode_lossy, utf8_bytes
+
+_UNRESERVED: str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~"
+_HEX: str = "0123456789ABCDEF"
+
+
+class QueryPair:
+    """One query key/value pair."""
+    key: str
+    value: str
+
+    def __init__(self, key: str, value: str) -> None:
+        """Store both components in their original form."""
+        self.key = key
+        self.value = value
+
+
+def _scalar(code: int) -> bool:
+    return 32 <= code <= 1114111 and code != 127 and not (55296 <= code <= 57343)
+
+
+def _utf8_width(code: int) -> int:
+    if code < 128:
+        return 1
+    if code < 2048:
+        return 2
+    if code < 65536:
+        return 3
+    return 4
+
+
+def _escape_byte(byte: int) -> str:
+    return "%" + _HEX[byte >> 4] + _HEX[byte & 15]
+
+
+def encode_component(value: str, max_bytes: int = 8192) -> str:
+    """Percent-encode one UTF-8 query component with an ASCII byte limit."""
+    if len(value) > max_bytes:
+        return ""
+    parts: list[str] = []
+    size: int = 0
+    for char in value:
+        code: int = ord(char)
+        if not _scalar(code):
+            return ""
+        if char in _UNRESERVED:
+            size += 1
+            if size > max_bytes:
+                return ""
+            parts.append(char)
+        else:
+            width: int = _utf8_width(code)
+            size += 3 * width
+            if size > max_bytes:
+                return ""
+            if width == 1:
+                parts.append(_escape_byte(code))
+            else:
+                prefix: int = 256 - (256 >> width)
+                parts.append(_escape_byte(prefix | (code >> (6 * (width - 1)))))
+                for remaining in range(width - 2, -1, -1):
+                    parts.append(_escape_byte(128 | ((code >> (6 * remaining)) & 63)))
+    return "".join(parts)
+
+
+def encode_query(pairs: list[QueryPair], max_bytes: int = 8192) -> str:
+    """Encode ordered query pairs. An invalid component or oversized query returns empty."""
+    parts: list[str] = []
+    remaining: int = max_bytes
+    for index in range(len(pairs)):
+        remaining -= 1 if index == 0 else 2
+        if remaining < 0:
+            return ""
+        key: str = encode_component(pairs[index].key, remaining)
+        if key == "" and pairs[index].key != "":
+            return ""
+        remaining -= len(key)
+        value: str = encode_component(pairs[index].value, remaining)
+        if value == "" and pairs[index].value != "":
+            return ""
+        remaining -= len(value)
+        parts.append(key + "=" + value)
+    return "&".join(parts)
+
+
+def _form_escape(value: str) -> str:
+    out: str = percent_encode(value, SET_FORM)
+    return out.replace("%20", "+")
+
+
+def form_urlencode(pairs: list[QueryPair]) -> str:
+    """Serialize pairs as application/x-www-form-urlencoded (space becomes +)."""
+    parts: list[str] = []
+    for pair in pairs:
+        parts.append(_form_escape(pair.key) + "=" + _form_escape(pair.value))
+    return "&".join(parts)
+
+
+def _form_unescape(value: str) -> str:
+    raw: list[int] = []
+    for ch in value:
+        piece: list[int] = utf8_bytes(ord(ch))
+        for b in piece:
+            raw.append(b)
+    out: list[int] = []
+    i: int = 0
+    n: int = len(raw)
+    while i < n:
+        b2: int = raw[i]
+        if b2 == 43:
+            out.append(32)
+            i += 1
+        elif b2 == 37 and i + 2 < n and hex_value(raw[i + 1]) >= 0 and hex_value(raw[i + 2]) >= 0:
+            out.append(hex_value(raw[i + 1]) * 16 + hex_value(raw[i + 2]))
+            i += 3
+        else:
+            out.append(b2)
+            i += 1
+    return utf8_decode_lossy(out)
+
+
+def form_urldecode(query: str) -> list[QueryPair]:
+    """Parse application/x-www-form-urlencoded data. A leading ? is not removed."""
+    pairs: list[QueryPair] = []
+    pieces: list[str] = query.split("&")
+    for piece in pieces:
+        if piece == "":
+            continue
+        eq: int = piece.find("=")
+        if eq < 0:
+            pairs.append(QueryPair(_form_unescape(piece), ""))
+        else:
+            pairs.append(QueryPair(_form_unescape(piece[:eq]), _form_unescape(piece[eq + 1:])))
+    return pairs

@@ -1,0 +1,129 @@
+﻿import fs
+from url import QueryPair, SET_COMPONENT, SET_FORM, SET_FRAGMENT, SET_PATH, SET_USERINFO, default_port, domain_to_ascii, domain_to_unicode, form_urldecode, form_urlencode, parse, parse_ipv4, parse_ipv6, percent_decode, percent_encode, punycode_decode, punycode_encode, serialize_ipv6
+
+# Run from the repository root: daomai run --strict --path . tests/api_probe.tg
+
+
+def ip6(text: str) -> str:
+    pieces: list[int] = parse_ipv6(text)
+    if len(pieces) == 0:
+        return ""
+    return serialize_ipv6(pieces)
+
+
+def ip4(text: str) -> str:
+    octets: list[int] = parse_ipv4(text)
+    if len(octets) == 0:
+        return ""
+    return str(octets[0]) + "." + str(octets[1]) + "." + str(octets[2]) + "." + str(octets[3])
+
+
+def test_percent_encoding() -> None:
+    assert percent_encode("a b", SET_PATH) == "a%20b"
+    assert percent_encode("a^b{c}", SET_PATH) == "a%5Eb%7Bc%7D"
+    assert percent_encode("a b`", SET_FRAGMENT) == "a%20b%60"
+    assert percent_encode("u:p@h", SET_USERINFO) == "u%3Ap%40h"
+    assert percent_encode("a+b&c,d$e", SET_COMPONENT) == "a%2Bb%26c%2Cd%24e"
+    assert percent_encode("it's (x)~!", SET_FORM) == "it%27s%20%28x%29%7E%21"
+    assert percent_encode(chr(233) + chr(8364) + chr(128047), SET_PATH) == "%C3%A9%E2%82%AC%F0%9F%90%AF"
+    assert percent_decode("%C3%A9%e2%82%ac%zz%4") == chr(233) + chr(8364) + "%zz%4"
+    assert percent_decode("%FF") == chr(65533)
+    assert percent_decode("%E2%82") == chr(65533)
+    print("PASS percent-encoding sets and decoding")
+
+
+def test_form_urlencoded() -> None:
+    pairs = form_urldecode("a=1&b=x+y%21&c&=d&&e=%C3%A9")
+    assert len(pairs) == 5
+    assert pairs[0].key == "a" and pairs[0].value == "1"
+    assert pairs[1].value == "x y!"
+    assert pairs[2].key == "c" and pairs[2].value == ""
+    assert pairs[3].key == "" and pairs[3].value == "d"
+    assert pairs[4].value == chr(233)
+    out: list[QueryPair] = [QueryPair("q", "a b&c"), QueryPair("t", chr(233)), QueryPair("k", "~!")]
+    assert form_urlencode(out) == "q=a+b%26c&t=%C3%A9&k=%7E%21"
+    print("PASS application/x-www-form-urlencoded")
+
+
+def test_hosts() -> None:
+    assert ip6("2001:0db8:0:0:0:0:0:1") == "2001:db8::1"
+    assert ip6("::") == "::"
+    assert ip6("1:0:0:2:0:0:0:3") == "1:0:0:2::3"
+    assert ip6("1:0:2:0:3:0:4:0") == "1:0:2:0:3:0:4:0"
+    assert ip6("::ffff:1.2.3.4") == "::ffff:102:304"
+    assert ip6("1::2::3") == "" and ip6("12345::") == "" and ip6(":1") == ""
+    assert ip4("0x7f.1") == "127.0.0.1"
+    assert ip4("0300.0xA8.1.1") == "192.168.1.1"
+    assert ip4("4294967295") == "255.255.255.255"
+    assert ip4("4294967296") == "" and ip4("1.2.3.4.5") == "" and ip4("256.1") == ""
+    assert parse("http://0x7f.1/").host == "127.0.0.1"
+    assert parse("http://EXAMPLE.com./").host == "example.com."
+    assert parse("http://[::1]:80/").href() == "http://[::1]/"
+    assert default_port("https") == 443 and default_port("ftp") == 21 and default_port("file") == -1
+    print("PASS hosts: IPv4, IPv6 and domains")
+
+
+def test_urls() -> None:
+    u = parse("HTTPS://User:P%40ss@Example.COM:8443/a/./b/../c d?x=1 2#frag ment")
+    assert u.ok and u.scheme == "https" and u.username == "User" and u.password == "P%40ss"
+    assert u.host == "example.com" and u.port == 8443
+    assert u.href() == "https://User:P%40ss@example.com:8443/a/c%20d?x=1%202#frag%20ment"
+    assert u.origin() == "https://example.com:8443"
+    opaque = parse("mailto:Joe@Example.com?subject=hi")
+    assert opaque.opaque and opaque.opaque_path == "Joe@Example.com" and opaque.query == "subject=hi"
+    assert opaque.origin() == "null"
+    data = parse("data:text/plain;base64,SGk=#x")
+    assert data.href() == "data:text/plain;base64,SGk=#x"
+    bad = parse("http://exa mple.com/")
+    assert not bad.ok and bad.error == "invalid host"
+    assert not parse("/relative").ok
+    rel = parse("../x?y#z", "http://h/a/b/c")
+    assert rel.href() == "http://h/a/x?y#z"
+    file = parse("file:///C|/dir/../x.txt")
+    assert file.href() == "file:///C:/x.txt"
+    blob = parse("blob:https://example.com:443/uuid")
+    assert blob.origin() == "https://example.com"
+    print("PASS URL records, serialization and origins")
+
+
+def test_idna() -> None:
+    assert punycode_encode("b" + chr(252) + "cher") == "bcher-kva"
+    assert punycode_decode("bcher-kva") == "b" + chr(252) + "cher"
+    # RFC 3492 section 7.1 sample (A) Arabic (Egyptian) and (L) 3<nen>B<gumi><kinpachi><sensei>
+    arabic: str = ""
+    points: list[int] = [1604, 1610, 1607, 1605, 1575, 1576, 1578, 1603, 1604, 1605, 1608, 1588, 1593, 1585, 1576, 1610, 1567]
+    for cp in points:
+        arabic += chr(cp)
+    assert punycode_encode(arabic) == "egbpdaj6bu4bxfgehfvwxn"
+    assert punycode_decode("egbpdaj6bu4bxfgehfvwxn") == arabic
+    kinpachi: str = "3" + chr(24180) + "B" + chr(32068) + chr(37329) + chr(20843) + chr(20808) + chr(29983)
+    assert punycode_decode(punycode_encode(kinpachi)) == kinpachi
+    assert domain_to_unicode("xn--bcher-kva.example") == "b" + chr(252) + "cher.example"
+    assert domain_to_ascii("") == ""
+    assert domain_to_ascii("a_b.example") == "a_b.example"
+    assert domain_to_ascii("a_b.example", True) == ""
+    assert domain_to_ascii("a b.example", True) == ""
+    # Differential against golang.org/x/net/idna (tests/data/go_idna.tsv).
+    lines: list[str] = fs.read_text("tests/data/go_idna.tsv").split("\n")
+    same: int = 0
+    different: int = 0
+    for line in lines:
+        line = line.replace("\r", "")
+        if line == "":
+            continue
+        f: list[str] = line.split("\t")
+        got: str = domain_to_ascii(f[0])
+        if got == f[1]:
+            same += 1
+        else:
+            different += 1
+            print("IDNA DIFF", f[0], "tigr", got, "go", f[1])
+    print("PASS punycode vectors; Go x/net/idna agreement:", same, "of", same + different)
+    assert different == 0
+
+
+test_percent_encoding()
+test_form_urlencoded()
+test_hosts()
+test_urls()
+test_idna()

@@ -1,0 +1,192 @@
+"""RFC 3986 generic syntax: component split, reference resolution (section 5), dot-segment removal."""
+
+
+class UriRef:
+    """The five RFC 3986 components. has_* tells absent apart from empty."""
+    has_scheme: bool
+    scheme: str
+    has_authority: bool
+    authority: str
+    path: str
+    has_query: bool
+    query: str
+    has_fragment: bool
+    fragment: str
+
+    def __init__(self) -> None:
+        """Create a reference with every component absent."""
+        self.has_scheme = False
+        self.scheme = ""
+        self.has_authority = False
+        self.authority = ""
+        self.path = ""
+        self.has_query = False
+        self.query = ""
+        self.has_fragment = False
+        self.fragment = ""
+
+    def to_string(self) -> str:
+        """Recompose the reference (RFC 3986 section 5.3)."""
+        out: str = ""
+        if self.has_scheme:
+            out += self.scheme + ":"
+        if self.has_authority:
+            out += "//" + self.authority
+        out += self.path
+        if self.has_query:
+            out += "?" + self.query
+        if self.has_fragment:
+            out += "#" + self.fragment
+        return out
+
+
+def _scheme_end(s: str) -> int:
+    """Index of the colon that ends a valid scheme, or -1."""
+    for i in range(len(s)):
+        c: int = ord(s[i])
+        alpha: bool = (c >= 65 and c <= 90) or (c >= 97 and c <= 122)
+        if i == 0:
+            if not alpha:
+                return -1
+        elif c == 58:
+            return i
+        elif not (alpha or (c >= 48 and c <= 57) or c == 43 or c == 45 or c == 46):
+            return -1
+    return -1
+
+
+def split_uri(text: str) -> UriRef:
+    """Split a URI reference into components (RFC 3986 appendix B)."""
+    ref: UriRef = UriRef()
+    rest: str = text
+    colon: int = _scheme_end(rest)
+    if colon > 0:
+        ref.has_scheme = True
+        ref.scheme = rest[:colon]
+        rest = rest[colon + 1:]
+    if rest.startswith("//"):
+        ref.has_authority = True
+        stop: int = len(rest)
+        for i in range(2, len(rest)):
+            c: str = rest[i]
+            if c == "/" or c == "?" or c == "#":
+                stop = i
+                break
+        ref.authority = rest[2:stop]
+        rest = rest[stop:]
+    stop2: int = len(rest)
+    for j in range(len(rest)):
+        c2: str = rest[j]
+        if c2 == "?" or c2 == "#":
+            stop2 = j
+            break
+    ref.path = rest[:stop2]
+    rest = rest[stop2:]
+    if rest.startswith("?"):
+        ref.has_query = True
+        hash_at: int = rest.find("#")
+        if hash_at < 0:
+            ref.query = rest[1:]
+            rest = ""
+        else:
+            ref.query = rest[1:hash_at]
+            rest = rest[hash_at:]
+    if rest.startswith("#"):
+        ref.has_fragment = True
+        ref.fragment = rest[1:]
+    return ref
+
+
+def remove_dot_segments(path: str) -> str:
+    """RFC 3986 section 5.2.4."""
+    inp: str = path
+    out: list[str] = []
+    while inp != "":
+        if inp.startswith("../"):
+            inp = inp[3:]
+        elif inp.startswith("./"):
+            inp = inp[2:]
+        elif inp.startswith("/./"):
+            inp = inp[2:]
+        elif inp == "/.":
+            inp = "/"
+        elif inp.startswith("/../"):
+            inp = inp[3:]
+            if len(out) > 0:
+                out.pop()
+        elif inp == "/..":
+            inp = "/"
+            if len(out) > 0:
+                out.pop()
+        elif inp == "." or inp == "..":
+            inp = ""
+        else:
+            start: int = 1 if inp.startswith("/") else 0
+            slash: int = inp.find("/", start)
+            if slash < 0:
+                out.append(inp)
+                inp = ""
+            else:
+                out.append(inp[:slash])
+                inp = inp[slash:]
+    return "".join(out)
+
+
+def _merge(base: UriRef, ref_path: str) -> str:
+    if base.has_authority and base.path == "":
+        return "/" + ref_path
+    cut: int = base.path.rfind("/")
+    if cut < 0:
+        return ref_path
+    return base.path[:cut + 1] + ref_path
+
+
+def resolve_rfc3986(base: str, reference: str) -> str:
+    """Resolve a reference against an absolute base with the strict RFC 3986 algorithm.
+
+    Works for any scheme and does no normalization beyond dot-segment removal.
+    Return "" if the base has no scheme.
+    """
+    b: UriRef = split_uri(base)
+    if not b.has_scheme:
+        return ""
+    r: UriRef = split_uri(reference)
+    t: UriRef = UriRef()
+    if r.has_scheme:
+        t.has_scheme = True
+        t.scheme = r.scheme
+        t.has_authority = r.has_authority
+        t.authority = r.authority
+        t.path = remove_dot_segments(r.path)
+        t.has_query = r.has_query
+        t.query = r.query
+    else:
+        if r.has_authority:
+            t.has_authority = True
+            t.authority = r.authority
+            t.path = remove_dot_segments(r.path)
+            t.has_query = r.has_query
+            t.query = r.query
+        else:
+            if r.path == "":
+                t.path = b.path
+                if r.has_query:
+                    t.has_query = True
+                    t.query = r.query
+                else:
+                    t.has_query = b.has_query
+                    t.query = b.query
+            else:
+                if r.path.startswith("/"):
+                    t.path = remove_dot_segments(r.path)
+                else:
+                    t.path = remove_dot_segments(_merge(b, r.path))
+                t.has_query = r.has_query
+                t.query = r.query
+            t.has_authority = b.has_authority
+            t.authority = b.authority
+        t.has_scheme = True
+        t.scheme = b.scheme
+    t.has_fragment = r.has_fragment
+    t.fragment = r.fragment
+    return t.to_string()

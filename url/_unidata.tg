@@ -1,0 +1,256 @@
+﻿"""Lazy tables for UTS 46 mapping and Unicode normalization (NFC).
+
+The generated data lives in _uts46_data.tg and is parsed on first use of a
+non-ASCII code point, so ASCII-only programs never pay for it.
+"""
+
+from ._uts46_data import BIDI, COMBINING_CLASS, JOINING, DECOMPOSITION, MAPPING, MARKS
+
+
+class Tables:
+    """Parsed lookup tables. Fill with load()."""
+    loaded: bool
+    map_lo: list[int]
+    map_hi: list[int]
+    map_kind: list[str]
+    map_target: list[str]
+    decomp: dict[int, list[int]]
+    compose: dict[int, int]
+    cc_lo: list[int]
+    cc_hi: list[int]
+    cc_val: list[int]
+    mark_lo: list[int]
+    mark_hi: list[int]
+    bidi_lo: list[int]
+    bidi_hi: list[int]
+    bidi_cls: list[str]
+    join_lo: list[int]
+    join_hi: list[int]
+    join_typ: list[str]
+
+    def __init__(self) -> None:
+        """Create empty tables."""
+        self.loaded = False
+        self.map_lo = []
+        self.map_hi = []
+        self.map_kind = []
+        self.map_target = []
+        self.decomp = {}
+        self.compose = {}
+        self.cc_lo = []
+        self.cc_hi = []
+        self.cc_val = []
+        self.mark_lo = []
+        self.mark_hi = []
+        self.bidi_lo = []
+        self.bidi_hi = []
+        self.bidi_cls = []
+        self.join_lo = []
+        self.join_hi = []
+        self.join_typ = []
+
+
+TABLES: Tables = Tables()
+
+
+def hex_int(text: str) -> int:
+    """Parse an unsigned hexadecimal integer."""
+    value: int = 0
+    for ch in text:
+        c: int = ord(ch)
+        if c >= 48 and c <= 57:
+            value = value * 16 + c - 48
+        else:
+            value = value * 16 + (c | 32) - 87
+    return value
+
+
+def load() -> None:
+    """Parse the generated tables once."""
+    if TABLES.loaded:
+        return
+    for chunk in MAPPING:
+        entries: list[str] = chunk.split("|")
+        for entry in entries:
+            f: list[str] = entry.split(",")
+            TABLES.map_lo.append(hex_int(f[0]))
+            TABLES.map_hi.append(hex_int(f[1]))
+            TABLES.map_kind.append(f[2])
+            TABLES.map_target.append(f[3])
+    for chunk2 in DECOMPOSITION:
+        entries2: list[str] = chunk2.split("|")
+        for entry2 in entries2:
+            f2: list[str] = entry2.split(",")
+            cp: int = hex_int(f2[0])
+            parts: list[str] = f2[1].split(" ")
+            seq: list[int] = []
+            for part in parts:
+                seq.append(hex_int(part))
+            if f2[2] == "1":
+                TABLES.compose[seq[0] * 2097152 + seq[1]] = cp
+            TABLES.decomp[cp] = seq
+    for chunk3 in COMBINING_CLASS:
+        entries3: list[str] = chunk3.split("|")
+        for entry3 in entries3:
+            f3: list[str] = entry3.split(",")
+            TABLES.cc_lo.append(hex_int(f3[0]))
+            TABLES.cc_hi.append(hex_int(f3[1]))
+            TABLES.cc_val.append(int(f3[2]))
+    for chunk4 in MARKS:
+        entries4: list[str] = chunk4.split("|")
+        for entry4 in entries4:
+            f4: list[str] = entry4.split(",")
+            TABLES.mark_lo.append(hex_int(f4[0]))
+            TABLES.mark_hi.append(hex_int(f4[1]))
+    for chunk5 in BIDI:
+        entries5: list[str] = chunk5.split("|")
+        for entry5 in entries5:
+            f5: list[str] = entry5.split(",")
+            TABLES.bidi_lo.append(hex_int(f5[0]))
+            TABLES.bidi_hi.append(hex_int(f5[1]))
+            TABLES.bidi_cls.append(f5[2])
+    for chunk6 in JOINING:
+        entries6: list[str] = chunk6.split("|")
+        for entry6 in entries6:
+            f6: list[str] = entry6.split(",")
+            TABLES.join_lo.append(hex_int(f6[0]))
+            TABLES.join_hi.append(hex_int(f6[1]))
+            TABLES.join_typ.append(f6[2])
+    TABLES.loaded = True
+
+
+def _find(lo: list[int], hi: list[int], cp: int) -> int:
+    a: int = 0
+    b: int = len(lo) - 1
+    while a <= b:
+        mid: int = (a + b) // 2
+        if cp < lo[mid]:
+            b = mid - 1
+        elif cp > hi[mid]:
+            a = mid + 1
+        else:
+            return mid
+    return -1
+
+
+def combining_class(cp: int) -> int:
+    """Canonical combining class of a code point."""
+    if cp < 768:
+        return 0
+    load()
+    i: int = _find(TABLES.cc_lo, TABLES.cc_hi, cp)
+    if i < 0:
+        return 0
+    return TABLES.cc_val[i]
+
+
+def is_mark(cp: int) -> bool:
+    """True for General_Category M (Mn, Mc, Me)."""
+    if cp < 768:
+        return False
+    load()
+    return _find(TABLES.mark_lo, TABLES.mark_hi, cp) >= 0
+
+
+def bidi_class(cp: int) -> str:
+    """Bidi_Class of a code point (L for anything not listed; X for classes IDNA forbids)."""
+    load()
+    i: int = _find(TABLES.bidi_lo, TABLES.bidi_hi, cp)
+    if i < 0:
+        return "L"
+    return TABLES.bidi_cls[i]
+
+
+def joining_type(cp: int) -> str:
+    """Joining_Type D, L, R or T; "U" for everything else."""
+    if cp < 768:
+        return "U"
+    load()
+    i: int = _find(TABLES.join_lo, TABLES.join_hi, cp)
+    if i < 0:
+        return "U"
+    return TABLES.join_typ[i]
+
+
+def map_entry(cp: int) -> int:
+    """Index of the UTS 46 table entry that covers cp, or -1 for a valid code point."""
+    load()
+    return _find(TABLES.map_lo, TABLES.map_hi, cp)
+
+
+def _decompose(cp: int, out: list[int]) -> None:
+    if cp < 192:
+        out.append(cp)
+        return
+    if cp >= 44032 and cp <= 55203:
+        s: int = cp - 44032
+        out.append(4352 + s // 588)
+        out.append(4449 + (s % 588) // 28)
+        if s % 28 != 0:
+            out.append(4519 + s % 28)
+        return
+    load()
+    if cp in TABLES.decomp:
+        for k in range(len(TABLES.decomp[cp])):
+            _decompose(TABLES.decomp[cp][k], out)
+    else:
+        out.append(cp)
+
+
+def _compose_pair(a: int, b: int) -> int:
+    if a >= 4352 and a <= 4370 and b >= 4449 and b <= 4469:
+        return 44032 + ((a - 4352) * 21 + (b - 4449)) * 28
+    if a >= 44032 and a <= 55203 and (a - 44032) % 28 == 0 and b >= 4520 and b <= 4546:
+        return a + (b - 4519)
+    key: int = a * 2097152 + b
+    if key in TABLES.compose:
+        return TABLES.compose[key]
+    return -1
+
+
+def nfc(cps: list[int]) -> list[int]:
+    """Unicode Normalization Form C of a code point sequence."""
+    ascii_only: bool = True
+    for c0 in cps:
+        if c0 >= 768:
+            ascii_only = False
+            break
+    if ascii_only:
+        same: list[int] = []
+        for c1 in cps:
+            same.append(c1)
+        return same
+    load()
+    d: list[int] = []
+    for cp in cps:
+        _decompose(cp, d)
+    # Canonical ordering: stable insertion sort of each run of non-starters.
+    n: int = len(d)
+    i: int = 1
+    while i < n:
+        cc: int = combining_class(d[i])
+        if cc != 0:
+            j: int = i
+            while j > 0 and combining_class(d[j - 1]) > cc:
+                tmp: int = d[j - 1]
+                d[j - 1] = d[j]
+                d[j] = tmp
+                j -= 1
+        i += 1
+    out: list[int] = []
+    starter: int = -1
+    last: int = 0
+    for c in d:
+        ccc: int = combining_class(c)
+        if starter >= 0:
+            adjacent: bool = len(out) - 1 == starter
+            if adjacent or (last != 0 and last < ccc):
+                comp: int = _compose_pair(out[starter], c)
+                if comp >= 0:
+                    out[starter] = comp
+                    continue
+        if ccc == 0:
+            starter = len(out)
+        last = ccc
+        out.append(c)
+    return out

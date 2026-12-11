@@ -1,0 +1,392 @@
+﻿"""Punycode (RFC 3492) and IDNA processing (UTS 46, non-transitional)."""
+
+from ._unidata import TABLES, bidi_class, combining_class, is_mark, joining_type, map_entry, nfc
+
+_BASE: int = 36
+_TMIN: int = 1
+_TMAX: int = 26
+_SKEW: int = 38
+_DAMP: int = 700
+_DIGITS: str = "abcdefghijklmnopqrstuvwxyz0123456789"
+
+
+def _adapt(delta_in: int, numpoints: int, first: bool) -> int:
+    delta: int = delta_in
+    if first:
+        delta = delta // _DAMP
+    else:
+        delta = delta // 2
+    delta += delta // numpoints
+    k: int = 0
+    while delta > ((_BASE - _TMIN) * _TMAX) // 2:
+        delta = delta // (_BASE - _TMIN)
+        k += _BASE
+    return k + (((_BASE - _TMIN + 1) * delta) // (delta + _SKEW))
+
+
+def _threshold(k: int, bias: int) -> int:
+    if k <= bias:
+        return _TMIN
+    if k >= bias + _TMAX:
+        return _TMAX
+    return k - bias
+
+
+def _digit_char(d: int) -> str:
+    return _DIGITS[d]
+
+
+def punycode_encode(label: str) -> str:
+    """Encode one label to Punycode without the xn-- prefix. Return "" if the label overflows."""
+    cps: list[int] = []
+    out: str = ""
+    for ch in label:
+        cps.append(ord(ch))
+        if ord(ch) < 128:
+            out += ch
+    basic: int = len(out)
+    handled: int = basic
+    if basic > 0:
+        out += "-"
+    n: int = 128
+    delta: int = 0
+    bias: int = 72
+    total: int = len(cps)
+    while handled < total:
+        m: int = 2147483647
+        for cp in cps:
+            if cp >= n and cp < m:
+                m = cp
+        delta += (m - n) * (handled + 1)
+        if delta > 2147483647:
+            return ""
+        n = m
+        for cp in cps:
+            if cp < n:
+                delta += 1
+            if cp == n:
+                q: int = delta
+                k: int = _BASE
+                while True:
+                    t: int = _threshold(k, bias)
+                    if q < t:
+                        break
+                    out += _digit_char(t + ((q - t) % (_BASE - t)))
+                    q = (q - t) // (_BASE - t)
+                    k += _BASE
+                out += _digit_char(q)
+                bias = _adapt(delta, handled + 1, handled == basic)
+                delta = 0
+                handled += 1
+        delta += 1
+        n += 1
+    return out
+
+
+def punycode_decode(encoded: str) -> str:
+    """Decode a Punycode label (without xn--). Return "" for malformed input."""
+    cps: list[int] = []
+    pos: int = encoded.rfind("-")
+    start: int = 0
+    if pos > 0:
+        for i in range(pos):
+            c: int = ord(encoded[i])
+            if c >= 128:
+                return ""
+            cps.append(c)
+        start = pos + 1
+    elif pos == 0:
+        start = 1
+    n: int = 128
+    i2: int = 0
+    bias: int = 72
+    idx: int = start
+    size: int = len(encoded)
+    while idx < size:
+        old: int = i2
+        w: int = 1
+        k: int = _BASE
+        while True:
+            if idx >= size:
+                return ""
+            c2: int = ord(encoded[idx])
+            idx += 1
+            digit: int = -1
+            if c2 >= 48 and c2 <= 57:
+                digit = c2 - 22
+            elif c2 >= 97 and c2 <= 122:
+                digit = c2 - 97
+            elif c2 >= 65 and c2 <= 90:
+                digit = c2 - 65
+            if digit < 0:
+                return ""
+            if digit > (2147483647 - i2) // w:
+                return ""
+            i2 += digit * w
+            t: int = _threshold(k, bias)
+            if digit < t:
+                break
+            if w > 2147483647 // (_BASE - t):
+                return ""
+            w = w * (_BASE - t)
+            k += _BASE
+        count: int = len(cps) + 1
+        bias = _adapt(i2 - old, count, old == 0)
+        if i2 // count > 2147483647 - n:
+            return ""
+        n += i2 // count
+        i2 = i2 % count
+        if n > 1114111 or (n >= 55296 and n <= 57343):
+            return ""
+        cps.insert(i2, n)
+        i2 += 1
+    out: str = ""
+    for cp in cps:
+        out += chr(cp)
+    return out
+
+
+def _is_ascii(label: str) -> bool:
+    for ch in label:
+        if ord(ch) >= 128:
+            return False
+    return True
+
+
+def _hex_cp(text: str) -> int:
+    value: int = 0
+    for ch in text:
+        c: int = ord(ch)
+        if c <= 57:
+            value = value * 16 + c - 48
+        else:
+            value = value * 16 + (c | 32) - 87
+    return value
+
+
+def _from_cps(cps: list[int]) -> str:
+    out: str = ""
+    for cp in cps:
+        out += chr(cp)
+    return out
+
+
+def _map_cps(domain: str) -> list[int]:
+    """UTS 46 mapping step. Return [-1] if a disallowed code point is present."""
+    out: list[int] = []
+    for ch in domain:
+        cp: int = ord(ch)
+        if cp < 128:
+            if cp >= 65 and cp <= 90:
+                out.append(cp + 32)
+            else:
+                out.append(cp)
+            continue
+        i: int = map_entry(cp)
+        if i < 0:
+            out.append(cp)
+            continue
+        kind: str = TABLES.map_kind[i]
+        if kind == "D":
+            return [-1]
+        if kind == "M":
+            parts: list[str] = TABLES.map_target[i].split(" ")
+            for part in parts:
+                out.append(_hex_cp(part))
+    return out
+
+
+def idna_map(domain: str) -> str:
+    """Mapping and NFC normalization of a whole domain. Return "" if a code point is disallowed."""
+    mapped: list[int] = _map_cps(domain)
+    if len(mapped) > 0 and mapped[0] == -1:
+        return ""
+    normalized: list[int] = nfc(mapped)
+    return _from_cps(normalized)
+
+
+def _label_valid(label: str) -> bool:
+    """A label must not start with a combining mark."""
+    if label == "":
+        return True
+    return not is_mark(ord(label[0]))
+
+
+def _decoded_label_ok(decoded: str) -> bool:
+    """A decoded xn-- label must already be mapped and normalized, and must be non-ASCII."""
+    if decoded == "" or _is_ascii(decoded):
+        return False
+    if idna_map(decoded) != decoded:
+        return False
+    return _label_valid(decoded)
+
+
+def _joiners_ok(label: str) -> bool:
+    """RFC 5892 ContextJ: ZWJ needs a preceding virama; ZWNJ needs a virama or a joining context."""
+    cps: list[int] = []
+    for ch in label:
+        cps.append(ord(ch))
+    n: int = len(cps)
+    for i in range(n):
+        cp: int = cps[i]
+        if cp != 8204 and cp != 8205:
+            continue
+        if i > 0 and combining_class(cps[i - 1]) == 9:
+            continue
+        if cp == 8205:
+            return False
+        left: bool = False
+        j: int = i - 1
+        while j >= 0:
+            jt: str = joining_type(cps[j])
+            if jt == "T":
+                j -= 1
+                continue
+            left = jt == "L" or jt == "D"
+            break
+        right: bool = False
+        k: int = i + 1
+        while k < n:
+            kt: str = joining_type(cps[k])
+            if kt == "T":
+                k += 1
+                continue
+            right = kt == "R" or kt == "D"
+            break
+        if not (left and right):
+            return False
+    return True
+
+def _has_rtl(label: str) -> bool:
+    for ch in label:
+        if ord(ch) >= 1424:
+            c: str = bidi_class(ord(ch))
+            if c == "R" or c == "AL" or c == "AN":
+                return True
+    return False
+
+
+def _bidi_ok(label: str) -> bool:
+    """RFC 5893 bidi rules 1 to 6 for one label of a bidi domain."""
+    if label == "":
+        return True
+    classes: list[str] = []
+    for ch in label:
+        cp: int = ord(ch)
+        if cp < 128:
+            if cp >= 48 and cp <= 57:
+                classes.append("EN")
+            elif (cp >= 97 and cp <= 122) or (cp >= 65 and cp <= 90):
+                classes.append("L")
+            elif cp == 45 or cp == 43:
+                classes.append("ES")
+            elif cp == 44 or cp == 46 or cp == 47 or cp == 58:
+                classes.append("CS")
+            elif cp == 35 or cp == 36 or cp == 37:
+                classes.append("ET")
+            elif cp <= 8 or (cp >= 14 and cp <= 27) or cp == 127:
+                classes.append("BN")
+            else:
+                classes.append("ON")
+        else:
+            classes.append(bidi_class(cp))
+    first: str = classes[0]
+    end: int = len(classes) - 1
+    while end > 0 and classes[end] == "NSM":
+        end -= 1
+    last: str = classes[end]
+    if first == "R" or first == "AL":
+        has_en: bool = False
+        has_an: bool = False
+        for c in classes:
+            if not (c == "R" or c == "AL" or c == "AN" or c == "EN" or c == "ES" or c == "CS" or c == "ET" or c == "ON" or c == "BN" or c == "NSM"):
+                return False
+            if c == "EN":
+                has_en = True
+            if c == "AN":
+                has_an = True
+        if not (last == "R" or last == "AL" or last == "EN" or last == "AN"):
+            return False
+        return not (has_en and has_an)
+    if first == "L":
+        for c2 in classes:
+            if not (c2 == "L" or c2 == "EN" or c2 == "ES" or c2 == "CS" or c2 == "ET" or c2 == "ON" or c2 == "BN" or c2 == "NSM"):
+                return False
+        return last == "L" or last == "EN"
+    return False
+
+
+def domain_to_ascii(domain: str, be_strict: bool = False) -> str:
+    """UTS 46 ToASCII with the URL Standard's options (non-transitional, CheckHyphens false,
+    CheckBidi and CheckJoiners on, IgnoreInvalidPunycode on).
+
+    Return "" on failure. be_strict adds STD3 ASCII rules and DNS length checks.
+    ContextJ is simplified: a joiner must follow a virama (the Arabic joining-type
+    alternative for ZWNJ is not applied).
+    """
+    mapped: str = idna_map(domain)
+    if mapped == "" and domain != "":
+        return ""
+    labels: list[str] = mapped.split(".")
+    out: list[str] = []
+    unis: list[str] = []
+    for label in labels:
+        if label.startswith("xn--"):
+            if label == "xn--":
+                out.append(label)
+                continue
+            # An xn-- label that does not decode to a valid label is kept as it is.
+            if not _is_ascii(label):
+                return ""
+            out.append(label)
+        elif _is_ascii(label):
+            out.append(label)
+            unis.append(label)
+        else:
+            if not _label_valid(label):
+                return ""
+            unis.append(label)
+            encoded: str = punycode_encode(label)
+            if encoded == "":
+                return ""
+            out.append("xn--" + encoded)
+    result: str = ".".join(out)
+    if result == "":
+        return ""
+    bidi_domain: bool = False
+    for u in unis:
+        if _has_rtl(u):
+            bidi_domain = True
+    for u2 in unis:
+        if not _joiners_ok(u2):
+            return ""
+        if bidi_domain and not _bidi_ok(u2):
+            return ""
+    if be_strict:
+        if len(result) > 253:
+            return ""
+        for label2 in out:
+            if len(label2) > 63 or (label2 == "" and len(out) > 1):
+                return ""
+            if label2.startswith("-") or label2.endswith("-"):
+                return ""
+            for ch in label2:
+                c3: int = ord(ch)
+                if not ((c3 >= 97 and c3 <= 122) or (c3 >= 48 and c3 <= 57) or c3 == 45):
+                    return ""
+    return result
+
+
+def domain_to_unicode(domain: str) -> str:
+    """UTS 46 ToUnicode: map, normalize and decode each valid xn-- label."""
+    mapped: str = idna_map(domain)
+    pieces: list[str] = mapped.split(".")
+    out: list[str] = []
+    for label in pieces:
+        if label.startswith("xn--"):
+            decoded: str = punycode_decode(label[4:])
+            if decoded != "" and _decoded_label_ok(decoded):
+                out.append(decoded)
+                continue
+        out.append(label)
+    return ".".join(out)

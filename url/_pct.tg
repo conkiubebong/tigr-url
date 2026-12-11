@@ -1,0 +1,187 @@
+﻿"""Percent-encoding sets (WHATWG URL Standard) and UTF-8 helpers."""
+
+SET_C0: int = 0
+SET_FRAGMENT: int = 1
+SET_QUERY: int = 2
+SET_SPECIAL_QUERY: int = 3
+SET_PATH: int = 4
+SET_USERINFO: int = 5
+SET_COMPONENT: int = 6
+SET_FORM: int = 7
+
+_HEX: str = "0123456789ABCDEF"
+
+
+def in_set(cp: int, which: int) -> bool:
+    """Report whether a code point must be percent-encoded in the named set."""
+    if cp <= 31 or cp > 126:
+        return True
+    if which == SET_C0:
+        return False
+    # Characters shared by the fragment, query and path sets.
+    if cp == 32 or cp == 34 or cp == 60 or cp == 62:
+        return True
+    if which == SET_FRAGMENT:
+        return cp == 96
+    if cp == 35:
+        return True
+    if which == SET_QUERY:
+        return False
+    if which == SET_SPECIAL_QUERY:
+        return cp == 39
+    # Path set: query set plus ? ^ ` { }
+    if cp == 63 or cp == 94 or cp == 96 or cp == 123 or cp == 125:
+        return True
+    if which == SET_PATH:
+        return False
+    # Userinfo set: path set plus / : ; = @ [ \ ] |
+    if cp == 47 or cp == 58 or cp == 59 or cp == 61 or cp == 64 or cp == 91 or cp == 92 or cp == 93 or cp == 124:
+        return True
+    if which == SET_USERINFO:
+        return False
+    # Component set: userinfo set plus $ % & + ,
+    if (cp >= 36 and cp <= 38) or cp == 43 or cp == 44:
+        return True
+    if which == SET_COMPONENT:
+        return False
+    # application/x-www-form-urlencoded set: component set plus ! ' ( ) ~
+    return cp == 33 or (cp >= 39 and cp <= 41) or cp == 126
+
+
+def utf8_bytes(cp: int) -> list[int]:
+    """Return the UTF-8 encoding of one scalar value."""
+    out: list[int] = []
+    if cp < 128:
+        out.append(cp)
+    elif cp < 2048:
+        out.append(192 | (cp >> 6))
+        out.append(128 | (cp & 63))
+    elif cp < 65536:
+        out.append(224 | (cp >> 12))
+        out.append(128 | ((cp >> 6) & 63))
+        out.append(128 | (cp & 63))
+    else:
+        out.append(240 | (cp >> 18))
+        out.append(128 | ((cp >> 12) & 63))
+        out.append(128 | ((cp >> 6) & 63))
+        out.append(128 | (cp & 63))
+    return out
+
+
+def encode_cp(cp: int, which: int) -> str:
+    """Return the character itself, or its UTF-8 bytes as %XX when the set contains it."""
+    if (cp >= 97 and cp <= 122) or (cp >= 48 and cp <= 57) or (cp >= 65 and cp <= 90):
+        return chr(cp)
+    if not in_set(cp, which):
+        return chr(cp)
+    if cp < 128:
+        return "%" + _HEX[cp >> 4] + _HEX[cp & 15]
+    result: str = ""
+    encoded: list[int] = utf8_bytes(cp)
+    for b in encoded:
+        result += "%" + _HEX[b >> 4] + _HEX[b & 15]
+    return result
+
+
+def percent_encode(value: str, which: int) -> str:
+    """UTF-8 percent-encode a string with one of the SET_* sets."""
+    result: str = ""
+    for ch in value:
+        result += encode_cp(ord(ch), which)
+    return result
+
+
+def hex_value(cp: int) -> int:
+    """Value of an ASCII hex digit, or -1."""
+    if cp >= 48 and cp <= 57:
+        return cp - 48
+    if cp >= 65 and cp <= 70:
+        return cp - 55
+    if cp >= 97 and cp <= 102:
+        return cp - 87
+    return -1
+
+
+def percent_decode_bytes(value: str) -> list[int]:
+    """UTF-8 encode a string and decode every valid %XX triplet to its byte."""
+    raw: list[int] = []
+    for ch in value:
+        piece: list[int] = utf8_bytes(ord(ch))
+        for b in piece:
+            raw.append(b)
+    out: list[int] = []
+    i: int = 0
+    n: int = len(raw)
+    while i < n:
+        b: int = raw[i]
+        if b == 37 and i + 2 < n and hex_value(raw[i + 1]) >= 0 and hex_value(raw[i + 2]) >= 0:
+            out.append(hex_value(raw[i + 1]) * 16 + hex_value(raw[i + 2]))
+            i += 3
+        else:
+            out.append(b)
+            i += 1
+    return out
+
+
+def utf8_decode_lossy(data: list[int]) -> str:
+    """Decode UTF-8 and replace each maximal invalid subpart with U+FFFD."""
+    out: str = ""
+    n: int = len(data)
+    i: int = 0
+    while i < n:
+        b: int = data[i]
+        if b < 128:
+            out += chr(b)
+            i += 1
+            continue
+        need: int = 0
+        cp: int = 0
+        lower: int = 128
+        upper: int = 191
+        if b >= 194 and b <= 223:
+            need = 1
+            cp = b & 31
+        elif b >= 224 and b <= 239:
+            need = 2
+            cp = b & 15
+            if b == 224:
+                lower = 160
+            if b == 237:
+                upper = 159
+        elif b >= 240 and b <= 244:
+            need = 3
+            cp = b & 7
+            if b == 240:
+                lower = 144
+            if b == 244:
+                upper = 143
+        else:
+            out += chr(65533)
+            i += 1
+            continue
+        i += 1
+        ok: bool = True
+        k: int = 0
+        while k < need:
+            if i >= n:
+                ok = False
+                break
+            c: int = data[i]
+            if c < lower or c > upper:
+                ok = False
+                break
+            lower = 128
+            upper = 191
+            cp = (cp << 6) | (c & 63)
+            i += 1
+            k += 1
+        if ok:
+            out += chr(cp)
+        else:
+            out += chr(65533)
+    return out
+
+
+def percent_decode(value: str) -> str:
+    """Percent-decode a string and read the bytes as UTF-8 (invalid bytes become U+FFFD)."""
+    return utf8_decode_lossy(percent_decode_bytes(value))

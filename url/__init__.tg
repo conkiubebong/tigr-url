@@ -1,0 +1,96 @@
+﻿"""WHATWG-style URL parsing, RFC 3986 resolution, percent-encoding, IDNA and query strings.
+
+The legacy bounded HTTP(S) API of 0.1.x (parse_url, UrlParts, resolve_url,
+encode_component, encode_query, QueryPair) keeps its names and is built on
+the new parser.
+"""
+
+from ._core import Url, default_port, is_special_scheme, parse, parse_against
+from ._host import ends_in_number, parse_host, parse_ipv4, parse_ipv6, serialize_ipv4, serialize_ipv6
+from ._idna import domain_to_ascii, domain_to_unicode, punycode_decode, punycode_encode
+from ._pct import SET_C0, SET_COMPONENT, SET_FORM, SET_FRAGMENT, SET_PATH, SET_QUERY, SET_SPECIAL_QUERY, SET_USERINFO, in_set, percent_decode, percent_decode_bytes, percent_encode, utf8_decode_lossy
+from ._query import QueryPair, encode_component, encode_query, form_urldecode, form_urlencode
+from ._rfc3986 import UriRef, remove_dot_segments, resolve_rfc3986, split_uri
+
+
+class UrlParts:
+    """Components of an HTTP(S) URL. An empty scheme means invalid input.
+
+    port is 0 when it is omitted or equal to the scheme default.
+    """
+    scheme: str
+    username: str
+    password: str
+    host: str
+    port: int
+    path: str
+    query: str
+    fragment: str
+    has_query: bool
+    has_fragment: bool
+
+    def __init__(self) -> None:
+        """Initialize an invalid result with no delimiters."""
+        self.scheme = ""
+        self.username = ""
+        self.password = ""
+        self.host = ""
+        self.port = 0
+        self.path = ""
+        self.query = ""
+        self.fragment = ""
+        self.has_query = False
+        self.has_fragment = False
+
+
+def _utf8_size(text: str) -> int:
+    size: int = 0
+    for ch in text:
+        c: int = ord(ch)
+        if c < 128:
+            size += 1
+        elif c < 2048:
+            size += 2
+        elif c < 65536:
+            size += 3
+        else:
+            size += 4
+    return size
+
+
+def parse_url(source: str, max_bytes: int = 8192) -> UrlParts:
+    """Split an absolute HTTP(S) URL within a UTF-8 byte budget. Invalid input gives an empty scheme."""
+    result: UrlParts = UrlParts()
+    if max_bytes < 1 or _utf8_size(source) > max_bytes:
+        return result
+    u: Url = parse(source, "")
+    if not u.ok or (u.scheme != "http" and u.scheme != "https") or not u.has_host:
+        return result
+    result.scheme = u.scheme
+    result.username = u.username
+    result.password = u.password
+    result.host = u.host
+    if u.port >= 0:
+        result.port = u.port
+    result.path = u.pathname()
+    result.query = u.query
+    result.has_query = u.has_query
+    result.fragment = u.fragment
+    result.has_fragment = u.has_fragment
+    return result
+
+
+def resolve_url(base: str, reference: str, max_bytes: int = 8192) -> str:
+    """Resolve a reference against an absolute HTTP(S) base. Invalid input or a non-HTTP(S) result gives ""."""
+    if max_bytes < 1 or _utf8_size(base) > max_bytes or _utf8_size(reference) > max_bytes:
+        return ""
+    b: Url = parse(base, "")
+    if not b.ok or (b.scheme != "http" and b.scheme != "https"):
+        return ""
+    u: Url = parse_against(reference, b)
+    if not u.ok or (u.scheme != "http" and u.scheme != "https"):
+        return ""
+    text: str = u.href()
+    if _utf8_size(text) > max_bytes:
+        return ""
+    return text

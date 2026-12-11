@@ -1,0 +1,25 @@
+﻿from url import parse
+
+# Throughput benchmark. Run: daomai run --path . tests/bench_parse.tg [count]
+# Time it from the shell, for example with Measure-Command.
+
+
+def main() -> None:
+    urls: list[str] = [
+        "https://user:pass@sub.example.com:8443/a/b/../c/d.html?x=1&y=two%20words#section",
+        "http://example.org/",
+        "https://[2001:db8::1]:8080/path/to/resource?query=value",
+        "file:///C:/Users/test/file.txt",
+        "https://xn--bcher-kva.example/a%20b/c?d=e",
+    ]
+    total_bytes: int = 0
+    ok: int = 0
+    for i in range(4000):
+        u = parse(urls[i % 5], "")
+        if u.ok:
+            ok += 1
+            total_bytes += len(urls[i % 5])
+    print("parsed", ok, "urls,", total_bytes, "bytes")
+
+
+main()
