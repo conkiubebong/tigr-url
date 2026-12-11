@@ -1,0 +1,23 @@
+import sys
+from url import QueryPair, encode_component, encode_query, parse_url
+
+
+def main() -> int:
+    parsed = parse_url("https://localhost:8443/api/items?a=1#top")
+    if parsed.scheme != "https" or parsed.host != "localhost" or parsed.port != 8443 or parsed.path != "/api/items" or parsed.query != "a=1" or parsed.fragment != "top":
+        return 1
+    if parse_url("file:///tmp/a").scheme != "":
+        return 2
+    if parse_url("https://user@example.com/").scheme != "":
+        return 3
+    if encode_component("a b&c") != "a%20b%26c":
+        return 4
+    if encode_query([QueryPair("q", "a b"), QueryPair("page", "2")]) != "q=a%20b&page=2":
+        return 5
+    if encode_component("abcdef", 5) != "":
+        return 6
+    print("URL parser validation passed")
+    return 0
+
+
+sys.exit(main())

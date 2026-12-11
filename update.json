@@ -1,0 +1,15 @@
+{
+  "name": "tigr-url",
+  "description": "Bounded pure-Tigr HTTP(S) URL parsing and query encoding.",
+  "imports": ["url"],
+  "verified_targets": ["windows-x64", "linux-x64"],
+  "latest": "v0.1.1",
+  "versions": {
+    "v0.1.1": {
+      "url": "https://github.com/conkiubebong/tigr-url/releases/download/v0.1.1/tigr-url-v0.1.1.zip",
+      "sha256": "c0526349d854edd1a3e8740166ec7dd290368c8bc223a284bc0dba5fbd278539",
+      "date": "2026-12-11",
+      "dependencies": {}
+    }
+  }
+}
