@@ -1,22 +1,27 @@
-"""Bounded URL parsing and query encoding inspired by Rust url and Go net/url."""
+"""Bounded HTTP(S) URI parsing, reference resolution and UTF-8 query encoding."""
 
 
 class UrlParts:
-    """Validated URL components; empty scheme means invalid input."""
+    """URL components. An empty scheme means invalid input."""
     scheme: str
     host: str
     port: int
     path: str
     query: str
     fragment: str
+    has_query: bool
+    has_fragment: bool
 
     def __init__(self) -> None:
+        """Initialize an invalid result with no delimiters."""
         self.scheme = ""
         self.host = ""
         self.port = 0
         self.path = ""
         self.query = ""
         self.fragment = ""
+        self.has_query = False
+        self.has_fragment = False
 
 
 class QueryPair:
@@ -25,118 +30,292 @@ class QueryPair:
     value: str
 
     def __init__(self, key: str, value: str) -> None:
+        """Store both components in their original form."""
         self.key = key
         self.value = value
 
 
-def parse_url(source: str, max_bytes: int = 8192) -> UrlParts:
-    """Parse an absolute HTTP(S) URL without resolving or opening it."""
-    result: UrlParts = UrlParts()
-    if len(source) == 0 or len(source) > max_bytes or _unsafe(source):
-        return result
-    scheme_end: int = source.find("://")
-    if scheme_end < 1:
-        return result
-    scheme: str = source[0:scheme_end].lower()
-    if scheme != "http" and scheme != "https":
-        return result
-    authority_start: int = scheme_end + 3
-    slash: int = source.find("/", authority_start)
-    question: int = source.find("?", authority_start)
-    hash_mark: int = source.find("#", authority_start)
-    authority_end: int = len(source)
-    markers: list[int] = [slash, question, hash_mark]
-    for candidate in markers:
-        if candidate >= 0 and candidate < authority_end:
-            authority_end = candidate
-    authority: str = source[authority_start:authority_end]
-    if authority == "" or authority.find("@") >= 0:
-        return result
-    host: str = authority
-    port: int = 0
-    colon: int = authority.rfind(":")
-    if colon > 0 and authority.find("]") < colon:
-        port = _decimal(authority[colon + 1:])
-        if port < 1 or port > 65535:
-            return result
-        host = authority[0:colon]
-    if host == "" or host.find("/") >= 0 or host.find("\\") >= 0:
-        return result
-    result.scheme = scheme
-    result.host = host
-    result.port = port
-    path_start: int = authority_end
-    if path_start < len(source) and source[path_start] == "/":
-        path_end: int = len(source)
-        if question >= 0 and question > path_start and question < path_end:
-            path_end = question
-        if hash_mark >= 0 and hash_mark > path_start and hash_mark < path_end:
-            path_end = hash_mark
-        result.path = source[path_start:path_end]
-    else:
-        result.path = "/"
-    if question >= 0:
-        query_end: int = len(source)
-        if hash_mark > question:
-            query_end = hash_mark
-        result.query = source[question + 1:query_end]
-    if hash_mark >= 0:
-        result.fragment = source[hash_mark + 1:]
-    return result
+_UNRESERVED: str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~"
+_HEX: str = "0123456789ABCDEF"
 
 
-def encode_component(value: str, max_bytes: int = 8192) -> str:
-    """Percent-encode a bounded query component."""
-    if len(value) > max_bytes or _unsafe(value):
-        return ""
-    safe: str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~"
-    digits: str = "0123456789ABCDEF"
-    result: str = ""
-    for char in value:
-        if char in safe:
-            result += char
-        else:
-            code: int = ord(char)
-            if code > 255:
-                return ""
-            result += "%" + digits[code // 16] + digits[code % 16]
-        if len(result) > max_bytes:
-            return ""
-    return result
+def _scalar(code: int) -> bool:
+    return 32 <= code <= 1114111 and code != 127 and not (55296 <= code <= 57343)
 
 
-def encode_query(pairs: list[QueryPair], max_bytes: int = 8192) -> str:
-    """Encode query pairs with deterministic order and bounded output."""
-    result: str = ""
-    for index in range(len(pairs)):
-        key: str = encode_component(pairs[index].key, max_bytes)
-        value: str = encode_component(pairs[index].value, max_bytes)
-        if key == "" and pairs[index].key != "":
-            return ""
-        if value == "" and pairs[index].value != "":
-            return ""
-        if index > 0:
-            result += "&"
-        result += key + "=" + value
-        if len(result) > max_bytes:
-            return ""
-    return result
+def _utf8_width(code: int) -> int:
+    if code < 128:
+        return 1
+    if code < 2048:
+        return 2
+    if code < 65536:
+        return 3
+    return 4
 
 
-def _unsafe(value: str) -> bool:
-    for char in value:
-        if char == "\r" or char == "\n" or char == "\0" or ord(char) < 32:
-            return True
-    return False
+def _hex(char: str) -> bool:
+    return char in "0123456789ABCDEFabcdef"
+
+
+def _valid_input(source: str, max_bytes: int) -> bool:
+    if max_bytes < 1 or len(source) > max_bytes:
+        return False
+    size: int = 0
+    for index in range(len(source)):
+        char: str = source[index]
+        code: int = ord(char)
+        if not _scalar(code) or char == " " or char == "\\":
+            return False
+        if char == "%" and (index + 2 >= len(source) or not _hex(source[index + 1]) or not _hex(source[index + 2])):
+            return False
+        size += _utf8_width(code)
+        if size > max_bytes:
+            return False
+    return True
 
 
 def _decimal(value: str) -> int:
     if value == "":
-        return 0
+        return -1
     result: int = 0
     for char in value:
         digit: int = ord(char) - 48
         if digit < 0 or digit > 9 or result > 65535:
-            return 0
+            return -1
         result = result * 10 + digit
     return result
+
+
+def _ipv4(host: str) -> bool:
+    groups: list[str] = host.split(".")
+    if len(groups) != 4:
+        return False
+    for group in groups:
+        if len(group) > 3 or (len(group) > 1 and group[0] == "0"):
+            return False
+        value: int = _decimal(group)
+        if value < 0 or value > 255:
+            return False
+    return True
+
+
+def _hextets(address: str, ipv4_tail: bool) -> int:
+    if address == "":
+        return 0
+    groups: list[str] = address.split(":")
+    for index in range(len(groups)):
+        group: str = groups[index]
+        if ipv4_tail and index == len(groups) - 1 and "." in group:
+            return len(groups) + 1 if _ipv4(group) else -1
+        if group == "" or len(group) > 4:
+            return -1
+        for char in group:
+            if not _hex(char):
+                return -1
+    return len(groups)
+
+
+def _ipv6(address: str) -> bool:
+    compressed: int = address.find("::")
+    if compressed < 0:
+        return _hextets(address, True) == 8
+    left: int = _hextets(address[:compressed], False)
+    right: int = _hextets(address[compressed + 2:], True)
+    return left >= 0 and right >= 0 and left + right < 8
+
+
+def _authority(authority: str, result: UrlParts) -> bool:
+    if authority == "" or "@" in authority:
+        return False
+    end: int = len(authority)
+    if authority[0] == "[":
+        close: int = authority.find("]")
+        if close < 0 or not _ipv6(authority[1:close]):
+            return False
+        end = close + 1
+    else:
+        colon: int = authority.find(":")
+        if colon >= 0:
+            end = colon
+        for char in authority[:end]:
+            if char not in _UNRESERVED:
+                return False
+    if end == 0:
+        return False
+    if end < len(authority):
+        if authority[end] != ":":
+            return False
+        port: int = _decimal(authority[end + 1:])
+        if port < 1 or port > 65535:
+            return False
+        result.port = port
+    result.host = authority[:end]
+    return True
+
+
+def _path_end(source: str, start: int) -> int:
+    end: int = len(source)
+    query: int = source.find("?", start)
+    fragment: int = source.find("#", start)
+    if query >= 0:
+        end = query
+    if fragment >= 0:
+        end = min(end, fragment)
+    return end
+
+
+def _suffix(source: str, start: int, result: UrlParts) -> None:
+    end: int = _path_end(source, start)
+    result.path = source[start:end]
+    fragment: int = source.find("#", end)
+    if end < len(source) and source[end] == "?":
+        result.has_query = True
+        query_end: int = len(source) if fragment < 0 else fragment
+        result.query = source[end + 1:query_end]
+    if fragment >= 0:
+        result.has_fragment = True
+        result.fragment = source[fragment + 1:]
+
+
+def parse_url(source: str, max_bytes: int = 8192) -> UrlParts:
+    """Split an absolute HTTP(S) URL. Return an empty scheme for invalid input."""
+    if not _valid_input(source, max_bytes):
+        return UrlParts()
+    return _parse_url(source)
+
+
+def _parse_url(source: str) -> UrlParts:
+    result: UrlParts = UrlParts()
+    scheme_end: int = source.find("://")
+    if scheme_end < 1:
+        return result
+    scheme: str = source[:scheme_end].lower()
+    if scheme != "http" and scheme != "https":
+        return result
+    start: int = scheme_end + 3
+    end: int = _path_end(source, start)
+    slash: int = source.find("/", start)
+    if slash >= 0 and slash < end:
+        end = slash
+    if not _authority(source[start:end], result):
+        return result
+    result.scheme = scheme
+    _suffix(source, end, result)
+    if result.path == "":
+        result.path = "/"
+    return result
+
+
+def _dot_segments(path: str) -> str:
+    segments: list[str] = path.split("/")
+    kept: list[str] = [""]
+    for index in range(1, len(segments)):
+        part: str = segments[index]
+        if part == ".." and len(kept) > 1:
+            kept.pop()
+        if part != "." and part != "..":
+            kept.append(part)
+        elif index == len(segments) - 1:
+            kept.append("")
+    result: str = "/".join(kept)
+    return "/" if result == "" else result
+
+
+def _render(parts: UrlParts, max_bytes: int) -> str:
+    if parts.scheme == "":
+        return ""
+    result: str = parts.scheme + "://" + parts.host
+    if parts.port != 0:
+        result += ":" + str(parts.port)
+    result += parts.path
+    if parts.has_query:
+        result += "?" + parts.query
+    if parts.has_fragment:
+        result += "#" + parts.fragment
+    return result if _valid_input(result, max_bytes) else ""
+
+
+def resolve_url(base: str, reference: str, max_bytes: int = 8192) -> str:
+    """Resolve an HTTP(S) reference using an absolute base. Invalid input returns empty."""
+    target: UrlParts = parse_url(base, max_bytes)
+    if target.scheme == "" or not _valid_input(reference, max_bytes):
+        return ""
+    if reference.startswith("//"):
+        target = _parse_url(target.scheme + ":" + reference)
+        target.path = _dot_segments(target.path)
+        return _render(target, max_bytes)
+    relative: UrlParts = UrlParts()
+    _suffix(reference, 0, relative)
+    colon: int = relative.path.find(":")
+    slash: int = relative.path.find("/")
+    if colon >= 0 and (slash < 0 or colon < slash):
+        target = _parse_url(reference)
+        target.path = _dot_segments(target.path)
+        return _render(target, max_bytes)
+
+    if relative.path != "":
+        if relative.path[0] != "/":
+            relative.path = target.path[:target.path.rfind("/") + 1] + relative.path
+        target.path = _dot_segments(relative.path)
+        target.query = relative.query
+        target.has_query = relative.has_query
+    elif relative.has_query:
+        target.query = relative.query
+        target.has_query = True
+    target.fragment = relative.fragment
+    target.has_fragment = relative.has_fragment
+    return _render(target, max_bytes)
+
+
+def _escape_byte(byte: int) -> str:
+    return "%" + _HEX[byte >> 4] + _HEX[byte & 15]
+
+
+def encode_component(value: str, max_bytes: int = 8192) -> str:
+    """Percent-encode one UTF-8 query component with an ASCII byte limit."""
+    if len(value) > max_bytes:
+        return ""
+    parts: list[str] = []
+    size: int = 0
+    for char in value:
+        code: int = ord(char)
+        if not _scalar(code):
+            return ""
+        if char in _UNRESERVED:
+            size += 1
+            if size > max_bytes:
+                return ""
+            parts.append(char)
+        else:
+            width: int = _utf8_width(code)
+            size += 3 * width
+            if size > max_bytes:
+                return ""
+            if width == 1:
+                parts.append(_escape_byte(code))
+            else:
+                prefix: int = 256 - (256 >> width)
+                parts.append(_escape_byte(prefix | (code >> (6 * (width - 1)))))
+                for remaining in range(width - 2, -1, -1):
+                    parts.append(_escape_byte(128 | ((code >> (6 * remaining)) & 63)))
+    return "".join(parts)
+
+
+def encode_query(pairs: list[QueryPair], max_bytes: int = 8192) -> str:
+    """Encode ordered query pairs. An invalid component or oversized query returns empty."""
+    parts: list[str] = []
+    remaining: int = max_bytes
+    for index in range(len(pairs)):
+        remaining -= 1 if index == 0 else 2
+        if remaining < 0:
+            return ""
+        key: str = encode_component(pairs[index].key, remaining)
+        if key == "" and pairs[index].key != "":
+            return ""
+        remaining -= len(key)
+        value: str = encode_component(pairs[index].value, remaining)
+        if value == "" and pairs[index].value != "":
+            return ""
+        remaining -= len(value)
+        parts.append(key + "=" + value)
+    return "&".join(parts)

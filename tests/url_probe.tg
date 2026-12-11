@@ -1,5 +1,101 @@
 import sys
-from url import QueryPair, encode_component, encode_query, parse_url
+from url import QueryPair, encode_component, encode_query, parse_url, resolve_url
+
+
+def test_http_components() -> None:
+    fragment = parse_url("https://example.com/a#tail?untouched")
+    assert not fragment.has_query and fragment.query == "" and fragment.fragment == "tail?untouched"
+    marked = parse_url("https://example.com?#")
+    assert marked.has_query and marked.query == "" and marked.has_fragment and marked.fragment == ""
+    address = parse_url("https://[::ffff:192.0.2.1]:8443/a")
+    assert address.host == "[::ffff:192.0.2.1]" and address.port == 8443
+    assert parse_url("http://[2001:db8::1]/").host == "[2001:db8::1]"
+    assert parse_url("http://[1:2:3:4:5:6:7:8]/").scheme == "http"
+    rejected: list[str] = [
+        "http://[xyz]/", "http://[1:2:3:4:5:6:7:8::]/", "http://[1::2::3]/",
+        "http://[::ffff:192.0.2.999]/", "http://[::ffff:192.0.2.01]/",
+        "http://[::1]junk/", "http://[::1", "http://::1/", "http://h:/", "http://h:65536/",
+        "http://:80/", "http://a b/", "http://a%40b/", "http://a\\b/", "http://a/%zz", "http://a/%"
+    ]
+    for value in rejected:
+        assert parse_url(value).scheme == ""
+    assert parse_url("http://a/" + chr(233), 11).scheme == "http"
+    assert parse_url("http://a/" + chr(233), 10).scheme == ""
+    print("PASS HTTP components, delimiters, bracketed IPv6 and URI byte limits")
+
+
+def test_query_encoding() -> None:
+    assert encode_component(chr(233)) == "%C3%A9"
+    assert encode_component(chr(8364)) == "%E2%82%AC"
+    assert encode_component(chr(128047)) == "%F0%9F%90%AF"
+    assert encode_component(chr(128047), 11) == ""
+    assert encode_component(chr(128047), 12) == "%F0%9F%90%AF"
+    assert encode_component(chr(127)) == ""
+    assert encode_query([QueryPair("", ""), QueryPair("q", chr(233)), QueryPair("q", "")]) == "=&q=%C3%A9&q="
+    assert encode_query([QueryPair("a", "b"), QueryPair("c", "")], 6) == "a=b&c="
+    assert encode_query([QueryPair("a", "b"), QueryPair("c", "")], 5) == ""
+    print("PASS UTF-8 escapes, query ordering and output budgets")
+
+
+def test_resolution() -> None:
+    base: str = "http://a/b/c/d;p?q"
+    examples: list[list[str]] = [
+        ["g", "http://a/b/c/g"],
+        ["./g", "http://a/b/c/g"],
+        ["g/", "http://a/b/c/g/"],
+        ["/g", "http://a/g"],
+        ["//g", "http://g/"],
+        ["?y", "http://a/b/c/d;p?y"],
+        ["g?y", "http://a/b/c/g?y"],
+        ["#s", "http://a/b/c/d;p?q#s"],
+        ["g#s", "http://a/b/c/g#s"],
+        ["g?y#s", "http://a/b/c/g?y#s"],
+        [";x", "http://a/b/c/;x"],
+        ["g;x", "http://a/b/c/g;x"],
+        ["g;x?y#s", "http://a/b/c/g;x?y#s"],
+        ["", "http://a/b/c/d;p?q"],
+        [".", "http://a/b/c/"],
+        ["./", "http://a/b/c/"],
+        ["..", "http://a/b/"],
+        ["../", "http://a/b/"],
+        ["../g", "http://a/b/g"],
+        ["../..", "http://a/"],
+        ["../../", "http://a/"],
+        ["../../g", "http://a/g"],
+        ["../../../g", "http://a/g"],
+        ["../../../../g", "http://a/g"],
+        ["/./g", "http://a/g"],
+        ["/../g", "http://a/g"],
+        ["g.", "http://a/b/c/g."],
+        [".g", "http://a/b/c/.g"],
+        ["g..", "http://a/b/c/g.."],
+        ["..g", "http://a/b/c/..g"],
+        ["./../g", "http://a/b/g"],
+        ["./g/.", "http://a/b/c/g/"],
+        ["g/./h", "http://a/b/c/g/h"],
+        ["g/../h", "http://a/b/c/h"],
+        ["g;x=1/./y", "http://a/b/c/g;x=1/y"],
+        ["g;x=1/../y", "http://a/b/c/y"],
+        ["g?y/./x", "http://a/b/c/g?y/./x"],
+        ["g?y/../x", "http://a/b/c/g?y/../x"],
+        ["g#s/./x", "http://a/b/c/g#s/./x"],
+        ["g#s/../x", "http://a/b/c/g#s/../x"]
+    ]
+    for pair in examples:
+        resolved: str = resolve_url(base, pair[0])
+        assert resolved == pair[1]
+        print("resolve", pair[0], resolved)
+    assert resolve_url(base, "https://[::1]:8443/x/../y") == "https://[::1]:8443/y"
+    assert resolve_url(base, "http:g") == ""
+    assert resolve_url(base, "g:h") == ""
+    assert resolve_url(base, "?") == "http://a/b/c/d;p?"
+    assert resolve_url(base, "#") == "http://a/b/c/d;p?q#"
+    assert resolve_url("http://a/b?q#old", "#new?text") == "http://a/b?q#new?text"
+    assert resolve_url(base, "../%2e/%2E%2e/z") == "http://a/b/%2e/%2E%2e/z"
+    assert resolve_url(base, "/x//y/../z") == "http://a/x//z"
+    assert resolve_url("http://a", "/12345678", 12) == ""
+    assert resolve_url("http://a", "//h/..", 10) == "http://h/"
+    print("PASS 40 HTTP(S) RFC resolution examples and extension cases")
 
 
 def main() -> int:
@@ -16,6 +112,9 @@ def main() -> int:
         return 5
     if encode_component("abcdef", 5) != "":
         return 6
+    test_http_components()
+    test_query_encoding()
+    test_resolution()
     print("URL parser validation passed")
     return 0
 
